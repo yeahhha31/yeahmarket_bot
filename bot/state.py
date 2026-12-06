@@ -19,6 +19,8 @@ class BotState:
         self.order_photo_messages: dict[int, int] = {}
         self.delivery_preferences: dict[int, str] = {}
         self.order_carts: dict[int, list[dict[str, str]]] = {}
+        # Customer chat -> Telegram IDs by position (0 is the order summary).
+        self.order_submission_messages: dict[int, dict[int, int]] = {}
         self.customer_profiles: dict[int, dict[str, str]] = {}
         self.forum_threads: dict[int, int] = {}
         self.thread_users: dict[int, int] = {}

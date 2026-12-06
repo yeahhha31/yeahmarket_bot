@@ -13,16 +13,6 @@ def _write(path, content: str) -> None:
 
 def load(state: BotState) -> None:
     try:
-        sessions = json.loads(settings.support_sessions.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        sessions = []
-    if isinstance(sessions, list):
-        for chat_id in sessions:
-            try:
-                state.support_sessions.add(int(chat_id))
-            except (TypeError, ValueError):
-                continue
-    try:
         saved = json.loads(settings.forum_threads.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         saved = {}
@@ -36,6 +26,18 @@ def load(state: BotState) -> None:
             continue
         state.forum_threads[customer] = thread
         state.thread_users[thread] = customer
+    try:
+        sessions = json.loads(settings.support_sessions.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        sessions = []
+    if isinstance(sessions, list):
+        for chat_id in sessions:
+            try:
+                customer = int(chat_id)
+                if customer in state.forum_threads:
+                    state.support_sessions.add(customer)
+            except (TypeError, ValueError):
+                continue
     try:
         links = json.loads(settings.message_links.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):

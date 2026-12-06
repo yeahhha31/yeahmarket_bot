@@ -36,3 +36,15 @@ def delivery_keyboard() -> dict[str, Any]:
 
 def confirmation_keyboard() -> dict[str, Any]:
     return {"keyboard": [[BUTTON_EDIT_ORDER], [BUTTON_ADD_PRODUCT], [BUTTON_CONFIRM_ORDER]], "resize_keyboard": True, "one_time_keyboard": True, "input_field_placeholder": "Проверьте данные заказа"}
+
+
+# Telegram sends reply keyboard taps as ordinary text.
+KEYBOARD_BUTTONS = frozenset(
+    button
+    for keyboard in (
+        main_keyboard(), other_keyboard(), support_keyboard(), photo_search_price_keyboard(),
+        platform_keyboard(), currency_keyboard(), delivery_keyboard(), confirmation_keyboard(),
+    )
+    for row in keyboard["keyboard"]
+    for button in row
+)

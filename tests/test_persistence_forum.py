@@ -20,6 +20,7 @@ class PersistenceTests(unittest.TestCase):
         self.paths = {
             "forum_threads": root / "threads.json",
             "message_links": root / "links.json",
+            "support_sessions": root / "support.json",
             "order_counter": root / "counter.txt",
         }
         self.test_settings = replace(settings, **self.paths)
@@ -69,6 +70,15 @@ class PersistenceTests(unittest.TestCase):
         persistence.load(state)
 
         self.assertEqual(state.message_links, {2: {"customer_chat_id": 20, "customer_message_id": None}})
+
+    def test_load_discards_support_sessions_without_a_forum_topic(self) -> None:
+        self.paths["forum_threads"].write_text('{"10": 101}', encoding="utf-8")
+        self.paths["support_sessions"].write_text('[10, 11, "invalid"]', encoding="utf-8")
+        state = BotState()
+
+        persistence.load(state)
+
+        self.assertEqual(state.support_sessions, {10})
 
     def test_order_counter_starts_at_one_and_increments(self) -> None:
         self.assertEqual(persistence.next_order_number(), 1)
@@ -142,12 +152,28 @@ class ForumTests(unittest.TestCase):
         self.assertIn("A&amp;B", text)
         self.assertNotIn("Категория", text)
         self.assertIn("25.0 CNY", text)
-        self.assertIn("14 ₽", text)
+        self.assertIn("14 BYN", text)
         self.assertIn("a=1&amp;b=2", text)
         self.assertEqual(request.call_args.args[0], "copyMessage")
         self.assertEqual(state.message_links[500]["customer_message_id"], None)
         self.assertEqual(state.message_links[501]["customer_message_id"], 33)
         self.assertEqual(save_links.call_count, 2)
+
+    def test_submit_order_retry_only_resends_the_missing_photo(self) -> None:
+        state = BotState()
+        first = {"platform": "Poizon", "currency": "CNY", "delivery": "air", "link": "https://e.test", "quantity": "1", "size": "M", "price": "10", "photo_message_id": "33"}
+        items = [first, dict(first, photo_message_id="34")]
+        photo_results = [{"message_id": 501}, TimeoutError("Telegram unavailable"), {"message_id": 502}]
+        with patch("bot.forum.get_or_create_topic", return_value=70), patch("bot.forum.send_message", return_value={"message_id": 500}) as send, patch("bot.forum.request", side_effect=photo_results) as request, patch("bot.forum.save_message_links"):
+            with self.assertRaises(TimeoutError):
+                forum.submit_order(state, 7, items)
+            self.assertEqual(forum.submit_order(state, 7, items), 70)
+
+        send.assert_called_once()
+        self.assertEqual([entry.args[1]["message_id"] for entry in request.call_args_list], [33, 34, 34])
+        self.assertEqual(state.message_links[501]["customer_message_id"], 33)
+        self.assertEqual(state.message_links[502]["customer_message_id"], 34)
+        self.assertNotIn(7, state.order_submission_messages)
 
     def test_submit_question_escapes_text_and_uses_customer_topic(self) -> None:
         state = BotState()

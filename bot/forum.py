@@ -1,22 +1,14 @@
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal
 from html import escape
 from typing import Any
 
 from .config import settings
 from .persistence import next_order_number, save, save_message_links
+from .pricing import cny_to_byn, round_cny_up, round_money_up
 from .state import BotState
 from .telegram_api import request, send_message
-
-
-def round_money_up(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("1"), rounding=ROUND_CEILING)
-
-
-def round_cny_up(value: Decimal) -> Decimal:
-    step = Decimal("0.5") if value < Decimal("30") else Decimal("1")
-    return (value / step).quantize(Decimal("1"), rounding=ROUND_CEILING) * step
 
 
 def get_or_create_topic(state: BotState, chat_id: int, order_data: dict[str, str]) -> int:
@@ -71,24 +63,39 @@ def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> 
             f"Стоимость: <b>{displayed_total} {escape(data['currency'])}</b>",
         ])
         if data["currency"] == "CNY":
-            rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
-            lines.append(f"Стоимость в рублях: <b>{rubles} ₽</b>")
+            rubles = cny_to_byn(total)
+            lines.append(f"Стоимость в белорусских рублях: <b>{rubles} BYN</b>")
         lines.append("")
     lines.append("<b>Общая стоимость заказа:</b>")
     for currency, total in totals.items():
         displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
         lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
         if currency == "CNY":
-            rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
-            lines.append(f"<b>{rubles} ₽</b>")
+            rubles = cny_to_byn(total)
+            lines.append(f"<b>{rubles} BYN</b>")
     text = "\n".join(lines).rstrip()
     thread_id = get_or_create_topic(state, chat_id, items[0])
-    forum_text = send_message(settings.forum_chat_id, text, message_thread_id=thread_id)
-    _link_message(state, forum_text["message_id"], chat_id)
-    for data in items:
-        if data.get("photo_message_id"):
-            forum_photo = request("copyMessage", {"chat_id": settings.forum_chat_id, "from_chat_id": chat_id, "message_id": int(data["photo_message_id"]), "message_thread_id": thread_id})
-            _link_message(state, forum_photo["message_id"], chat_id, int(data["photo_message_id"]))
+    sent = state.order_submission_messages.setdefault(chat_id, {})
+    if 0 not in sent:
+        forum_text = send_message(settings.forum_chat_id, text, message_thread_id=thread_id)
+        sent[0] = forum_text["message_id"]
+    _link_message(state, sent[0], chat_id)
+
+    for position, data in enumerate(items, 1):
+        if not data.get("photo_message_id"):
+            continue
+        customer_photo_id = int(data["photo_message_id"])
+        if position not in sent:
+            forum_photo = request("copyMessage", {
+                "chat_id": settings.forum_chat_id,
+                "from_chat_id": chat_id,
+                "message_id": customer_photo_id,
+                "message_thread_id": thread_id,
+            })
+            sent[position] = forum_photo["message_id"]
+        _link_message(state, sent[position], chat_id, customer_photo_id)
+
+    state.order_submission_messages.pop(chat_id, None)
     return thread_id
 
 

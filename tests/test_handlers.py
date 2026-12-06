@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from bot import handlers
 from bot.config import settings
 from bot.constants import *
-from bot.state import BotState, read_order_state
+from bot.state import BotState, make_order_state, read_order_state
 
 
 class HandlerTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(self.state.states[1], "calculator_amount:CNY")
         handlers.handle_text(1, "100", self.state)
         self.assertNotIn(1, self.state.states)
-        self.assertIn("55 ₽", self.last_text())
+        self.assertIn("55 BYN", self.last_text())
 
         handlers.handle_text(1, BUTTON_CALCULATOR, self.state)
         handlers.handle_text(1, "eBAY", self.state)
@@ -111,6 +111,18 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(data, {"platform": "Poizon", "currency": "CNY", "delivery": BUTTON_AIR_DELIVERY, "link": "https://example.test/item", "photo_message_id": "22", "quantity": "2", "size": "42", "price": "12.50"})
         self.assertIn("14 BYN", self.last_text())
 
+    def test_delivery_prompt_has_prices_and_time_estimates(self) -> None:
+        handlers.handle_text(1, BUTTON_ORDER, self.state)
+        handlers.handle_text(1, "Poizon", self.state)
+        for delivery in ("Авто — $8/кг, примерно 20 дней", "Авиа — $35/кг, примерно неделя"):
+            self.assertIn(delivery, self.last_text())
+        self.assertIn([BUTTON_AUTO_DELIVERY], self.messages[-1][1]["reply_markup"]["keyboard"])
+
+        handlers.handle_text(1, BUTTON_BACK, self.state)
+        self.assertEqual(self.state.states[1], "platform")
+        handlers.handle_text(1, "Taobao", self.state)
+        self.assertIn("$8/кг", self.last_text())
+
     def test_foreign_order_skips_delivery(self) -> None:
         with patch("bot.handlers.product_photo_prompt") as photo_prompt:
             handlers.handle_text(1, BUTTON_ORDER, self.state)
@@ -152,6 +164,70 @@ class HandlerTests(unittest.TestCase):
         self.assertTrue(self.state.states[1].startswith("order_confirmed:"))
         self.assertIn("Общая стоимость", self.last_text())
 
+    def test_order_retry_preserves_cart_until_submission_succeeds(self) -> None:
+        first = {"currency": "USD", "price": "10", "quantity": "1"}
+        last = {"currency": "USD", "price": "20", "quantity": "2"}
+        confirmation = make_order_state("order_confirmation", last)
+        self.state.states[1] = confirmation
+        self.state.order_carts[1] = [first]
+        with patch("bot.handlers.submit_order", side_effect=[RuntimeError("Telegram unavailable"), 70]) as submit, patch("bot.handlers.log.exception"):
+            handlers.handle_text(1, BUTTON_CONFIRM_ORDER, self.state)
+            self.assertEqual(self.state.order_carts[1], [first])
+            self.assertEqual(self.state.states[1], confirmation)
+            handlers.handle_text(1, BUTTON_CONFIRM_ORDER, self.state)
+        self.assertEqual(submit.call_args_list, [call(self.state, 1, [first, last])] * 2)
+        self.assertNotIn(1, self.state.order_carts)
+        self.assertIn("50 USD", self.last_text())
+
+    def test_successful_order_stays_confirmed_if_customer_reply_fails(self) -> None:
+        item = {"currency": "USD", "price": "10", "quantity": "1"}
+        self.state.states[1] = make_order_state("order_confirmation", item)
+        with patch("bot.handlers.submit_order") as submit, patch("bot.handlers.send_message", side_effect=RuntimeError("Telegram unavailable")) as send:
+            with self.assertRaises(RuntimeError):
+                handlers.handle_text(1, BUTTON_CONFIRM_ORDER, self.state)
+        submit.assert_called_once()
+        send.assert_called_once()
+        self.assertTrue(self.state.states[1].startswith("order_confirmed:"))
+
+    def test_menu_buttons_after_order_are_handled_without_forwarding(self) -> None:
+        self.state.forum_threads[1] = 70
+        buttons = [row[0] for keyboard in (handlers.main_keyboard(), handlers.other_keyboard()) for row in keyboard["keyboard"]]
+        for button in buttons:
+            with self.subTest(button=button):
+                self.state.states[1] = make_order_state("order_confirmed", {})
+                self.state.support_sessions.clear()
+                with patch("bot.handlers.relay_customer") as relay, patch("bot.handlers.submit_question"), patch("bot.handlers.save_support_sessions"):
+                    handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 5, "text": button}}, self.state)
+                relay.assert_not_called()
+                self.assertEqual(self.messages[-1][0][0], 1)
+                if button == BUTTON_ORDER:
+                    self.assertEqual(self.state.states[1], "platform")
+                if button == BUTTON_CALCULATOR:
+                    self.assertEqual(self.state.states[1], "calculator_platform")
+
+        self.state.states[1] = make_order_state("order_confirmed", {})
+        message = {"chat": {"id": 1}, "message_id": 6, "text": "Можно уточнить заказ?"}
+        with patch("bot.handlers.relay_customer") as relay:
+            handlers.handle_update({"message": message}, self.state)
+        relay.assert_called_once_with(message, 70, self.state)
+
+    def test_support_setup_can_be_retried_after_forum_error(self) -> None:
+        open_support = {"message": {"chat": {"id": 1}, "message_id": 5, "text": BUTTON_QUESTION}}
+        with patch("bot.handlers.submit_question", side_effect=[RuntimeError("Telegram unavailable"), None]) as submit, patch("bot.handlers.save_support_sessions") as save, patch("bot.handlers.log.exception"):
+            handlers.handle_update(open_support, self.state)
+            self.assertNotIn(1, self.state.support_sessions)
+            self.assertIn("Не удалось подключиться", self.last_text())
+            save.assert_not_called()
+
+            self.state.forum_threads[1] = 70
+            handlers.handle_update(open_support, self.state)
+
+        self.assertEqual(submit.call_count, 2)
+        save.assert_called_once_with(self.state)
+        self.assertIn(1, self.state.support_sessions)
+        self.assertEqual(self.state.states[1], "support")
+        self.assertIn("Вы подключены", self.last_text())
+
     def test_order_summaries_calculate_each_currency_and_escape_values(self) -> None:
         cny = {"link": "https://e.test/?a=1&b=2", "quantity": "2", "size": "M<", "currency": "CNY", "price": "10"}
         usd = {"link": "https://u.test", "quantity": "1", "size": "L", "currency": "USD", "price": "7.5"}
@@ -160,7 +236,7 @@ class HandlerTests(unittest.TestCase):
         total = handlers.order_total_text([cny, usd])
         self.assertIn("20.0 CNY", total)
         self.assertIn("8 USD", total)
-        self.assertIn("11 ₽", total)
+        self.assertIn("11 BYN", total)
 
     def test_photo_only_advances_from_expected_stage(self) -> None:
         handlers.handle_photo(1, 12, self.state)

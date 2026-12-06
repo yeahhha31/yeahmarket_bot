@@ -26,6 +26,8 @@ PLATFORM_BUTTONS = (
 )
 FOREIGN_PLATFORMS = {"eBAY", "Amazon", "Grailed"}
 CHINESE_PLATFORMS = {"Pinduoduo", "Poizon", "95", "1688", "Рыбка (Goofish)", "Taobao"}
+DELIVERY_PROMPT = "📦 <b>Укажите способ доставки:</b>\n\n🚚 Авто — $8/кг, примерно 20 дней\n✈️ Авиа — $35/кг, примерно неделя"
+
 WELCOME_TEXT = """😉 Добро пожаловать в бот канала Yeahmarket!
 
 Наша группа поможет Вам выкупить товары с <b>ЛЮБЫХ ПЛОЩАДОК</b>, например:

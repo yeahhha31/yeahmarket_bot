@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
-from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Any
 
@@ -11,21 +11,11 @@ from .config import log, settings
 from .constants import *
 from .forum import client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
 from .persistence import save_support_sessions
+from .pricing import cny_to_byn, round_cny_up, round_money_up
 from .keyboards import *
 from .state import BotState, make_order_state, read_order_state
 from .telegram_api import request, send_local_photo, send_message
 from .validation import check_product_link
-
-
-def round_money_up(value: Decimal) -> Decimal:
-    """Round positive monetary values up to the nearest whole ruble."""
-    return value.quantize(Decimal("1"), rounding=ROUND_CEILING)
-
-
-def round_cny_up(value: Decimal) -> Decimal:
-    """Round CNY up to 0.5 below 30, otherwise to a whole yuan."""
-    step = Decimal("0.5") if value < Decimal("30") else Decimal("1")
-    return (value / step).quantize(Decimal("1"), rounding=ROUND_CEILING) * step
 
 
 def welcome(chat_id: int) -> None:
@@ -44,8 +34,8 @@ def order_summary_text(items: list[dict[str, str]]) -> str:
             f"Стоимость в {escape(data['currency'])}: {round_cny_up(Decimal(data['price'])) if data['currency'] == 'CNY' else data['price']}",
         ])
         if data["currency"] == "CNY":
-            rubles = round_money_up(Decimal(data["price"]) * Decimal(data["quantity"]) * Decimal("0.495") * Decimal("1.10"))
-            lines.append(f"Стоимость в рублях: {rubles} BYN")
+            rubles = cny_to_byn(Decimal(data["price"]) * Decimal(data["quantity"]))
+            lines.append(f"Стоимость в белорусских рублях: {rubles} BYN")
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -62,16 +52,16 @@ def order_total_text(items: list[dict[str, str]]) -> str:
         displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
         lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
         if currency == "CNY":
-            rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
-            lines.append(f"<b>{rubles} ₽</b>")
+            rubles = cny_to_byn(total)
+            lines.append(f"<b>{rubles} BYN</b>")
     else:
         lines.append("Товары в разных валютах:")
         for currency, total in totals.items():
             displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
             lines.append(f"• <b>{displayed_total} {escape(currency)}</b>")
             if currency == "CNY":
-                rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
-                lines.append(f"  └ {rubles} ₽")
+                rubles = cny_to_byn(total)
+                lines.append(f"  └ {rubles} BYN")
     return "\n".join(lines)
 
 
@@ -96,7 +86,7 @@ def begin_currency(states: dict[int, str], chat_id: int, platform: str) -> None:
         send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Укажите валюту товара:", reply_markup=currency_keyboard())
     else:
         states[chat_id] = f"delivery:{platform}|CNY"
-        send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Цена указывается в юанях (CNY). Укажите способ доставки:", reply_markup=delivery_keyboard())
+        send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Цена указывается в юанях (CNY).\n\n{DELIVERY_PROMPT}", reply_markup=delivery_keyboard())
 
 
 def handle_text(chat_id: int, text: str, state: BotState) -> None:
@@ -106,6 +96,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         state.states.pop(chat_id, None)
         state.delivery_preferences.pop(chat_id, None)
         state.order_carts.pop(chat_id, None)
+        state.order_submission_messages.pop(chat_id, None)
         welcome(chat_id)
         return
     if text == BUTTON_END_SUPPORT:
@@ -117,6 +108,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         return
     if text in {"/cancel", "Отмена"}:
         state.states.pop(chat_id, None)
+        state.order_submission_messages.pop(chat_id, None)
         send_message(chat_id, "Действие отменено. Выберите нужный раздел в меню.", reply_markup=main_keyboard())
         return
     if text == BUTTON_OTHER_MENU:
@@ -197,8 +189,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
             send_message(chat_id, f"Введите положительное число в валюте <b>{currency}</b>, например: <b>299</b>."); return
         state.states.pop(chat_id, None)
         if currency == "CNY":
-            total = amount * Decimal("0.495") * Decimal("1.10")
-            result = f"Ориентировочная стоимость: <b>{round_money_up(total)} ₽</b>."
+            result = f"Ориентировочная стоимость: <b>{cny_to_byn(amount)} BYN</b>."
         else:
             result = f"Стоимость товара: <b>{round_money_up(amount)} {currency}</b>."
         send_message(chat_id, result, reply_markup=main_keyboard()); return
@@ -229,18 +220,21 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
                 state.states[chat_id] = f"order_photo:{platform}|{currency}|{state.delivery_preferences[chat_id]}"
                 product_photo_prompt(chat_id)
             else:
-                send_message(chat_id, "📦 <b>Укажите способ доставки:</b>\n\n✈️ Авиа — 3–10 дней, около $35/кг\n🚚 Авто — ~20 дней, около $8/кг", reply_markup=delivery_keyboard())
+                send_message(chat_id, DELIVERY_PROMPT, reply_markup=delivery_keyboard())
         else:
             state.states[chat_id] = f"order_photo:{platform}|{currency}|Не указана"
             product_photo_prompt(chat_id)
         return
     if current.startswith("delivery:"):
         platform, currency = current.split(":", 1)[1].split("|", 1)
-        if text == BUTTON_BACK: state.states[chat_id] = f"currency:{platform}"; send_message(chat_id, "Выберите валюту:", reply_markup=currency_keyboard() if platform in FOREIGN_PLATFORMS else platform_keyboard()); return
+        if text == BUTTON_BACK:
+            state.states[chat_id] = "platform"
+            send_message(chat_id, "Выберите платформу:", reply_markup=platform_keyboard())
+            return
         if text in {BUTTON_AIR_DELIVERY, BUTTON_AUTO_DELIVERY}:
             state.delivery_preferences[chat_id] = text
             state.states[chat_id] = f"order_photo:{platform}|{currency}|{text}"; product_photo_prompt(chat_id); return
-        send_message(chat_id, "Выберите способ доставки кнопкой ниже.", reply_markup=delivery_keyboard()); return
+        send_message(chat_id, DELIVERY_PROMPT, reply_markup=delivery_keyboard()); return
     if current.startswith("order_link:"):
         parts = current.split(":", 1)[1].split("|", 2)
         if len(parts) == 2: platform, delivery = parts; currency = "CNY"
@@ -269,29 +263,44 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         if text == BUTTON_EDIT_ORDER:
             state.delivery_preferences.pop(chat_id, None)
             state.order_carts.pop(chat_id, None)
+            state.order_submission_messages.pop(chat_id, None)
             state.states[chat_id] = "platform"; send_message(chat_id, "Начнём оформление заново. Выберите платформу:", reply_markup=platform_keyboard()); return
         if text == BUTTON_ADD_PRODUCT:
+            state.order_submission_messages.pop(chat_id, None)
             state.order_carts.setdefault(chat_id, []).append(data)
             state.states[chat_id] = "platform"; send_message(chat_id, "Добавим новый товар. Выберите платформу:", reply_markup=platform_keyboard()); return
         if text == BUTTON_CONFIRM_ORDER:
+            items = [*state.order_carts.get(chat_id, []), data]
             try:
-                items = [*state.order_carts.pop(chat_id, []), data]
                 submit_order(state, chat_id, items)
-                state.states[chat_id] = make_order_state("order_confirmed", data)
-                send_message(chat_id, f"✅ Заявка отправлена менеджеру.\n\n{order_total_text(items)}", reply_markup=main_keyboard())
-            except (urllib.error.URLError, RuntimeError, ValueError): log.exception("Could not submit order"); send_message(chat_id, "Ошибка. Попробуйте позже.", reply_markup=confirmation_keyboard())
+            except (OSError, RuntimeError, ValueError):
+                log.exception("Could not submit order")
+                send_message(chat_id, "Ошибка. Попробуйте позже.", reply_markup=confirmation_keyboard())
+                return
+
+            state.order_carts.pop(chat_id, None)
+            state.states[chat_id] = make_order_state("order_confirmed", data)
+            send_message(chat_id, f"✅ Заявка отправлена менеджеру.\n\n{order_total_text(items)}", reply_markup=main_keyboard())
             return
         send_message(chat_id, "Выберите «📝 Изменить» или «✅ Верно».", reply_markup=confirmation_keyboard()); return
 
     if text == BUTTON_ORDER:
         state.delivery_preferences.pop(chat_id, None)
         state.order_carts.pop(chat_id, None)
+        state.order_submission_messages.pop(chat_id, None)
         state.states[chat_id] = "platform"; send_message(chat_id, "Выберите платформу:", reply_markup=platform_keyboard())
     elif text == BUTTON_CALCULATOR: state.states[chat_id] = "calculator_platform"; send_message(chat_id, "Выберите площадку для расчёта:", reply_markup=platform_keyboard())
     elif text == BUTTON_QUESTION:
-        state.support_sessions.add(chat_id)
-        save_support_sessions(state)
-        submit_question(state, chat_id, "Клиент подключился к поддержке и ожидает ответа.")
+        try:
+            submit_question(state, chat_id, "Клиент подключился к поддержке и ожидает ответа.")
+            state.support_sessions.add(chat_id)
+            save_support_sessions(state)
+        except (OSError, RuntimeError, ValueError):
+            state.support_sessions.discard(chat_id)
+            log.exception("Could not start support")
+            send_message(chat_id, "Не удалось подключиться к поддержке. Попробуйте ещё раз.", reply_markup=main_keyboard())
+            return
+
         state.states[chat_id] = "support"
         send_message(chat_id, "Вы подключены к поддержке. Напишите сообщение; чтобы завершить общение, нажмите кнопку ниже.", reply_markup=support_keyboard())
     elif text == BUTTON_FAQ: send_message(chat_id, "<b>Частые вопросы</b>\n\n• Срок выкупа: обычно 1–2 рабочих дня.\n• Доставка: рассчитывается отдельно по весу и направлению.\n• Оплата: только внутри этого бота.\n• Для расчёта отправьте ссылку на товар менеджеру.")
@@ -343,7 +352,8 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
         return
     if chat_id in state.forum_threads and not sender.get("is_bot") and message.get("text"):
         current = state.states.get(chat_id, "")
-        if current.startswith("order_confirmed:") and not message["text"].startswith("/"):
+        text = message["text"].strip()
+        if current.startswith("order_confirmed:") and text not in KEYBOARD_BUTTONS and not text.startswith("/"):
             relay_customer(message, state.forum_threads[chat_id], state)
             return
     if message.get("photo"): handle_photo(chat_id, message["message_id"], state)
