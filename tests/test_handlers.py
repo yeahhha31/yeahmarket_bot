@@ -298,3 +298,53 @@ class HandlerTests(unittest.TestCase):
                 handlers.handle_text(1, BUTTON_ORDER, self.state)
                 handlers.handle_text(1, "Poizon", self.state)
                 self.assertEqual(self.state.states[1], "delivery:Poizon|CNY")
+
+    def test_unexpected_photo_at_quantity_repeats_prompt_and_continues_order(self) -> None:
+        item = {"platform": "Poizon", "currency": "CNY", "delivery": BUTTON_AUTO_DELIVERY, "link": "https://example.test/item", "photo_message_id": "22"}
+        original = make_order_state("order_quantity", item)
+        self.state.states[1] = original
+        self.state.order_photo_messages[1] = 22
+        self.state.delivery_preferences[1] = BUTTON_AUTO_DELIVERY
+        handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 23, "photo": [{"file_id": "unexpected"}]}}, self.state)
+        self.assertEqual(self.state.states[1], original)
+        self.assertEqual(self.state.order_photo_messages[1], 22)
+        self.assertIn("количество", self.last_text())
+        self.assertNotIn("keyboard", self.messages[-1][1].get("reply_markup") or {})
+        handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 24, "text": "1"}}, self.state)
+        data = read_order_state(self.state.states[1], "order_size")
+        self.assertEqual(data, dict(item, quantity="1"))
+        handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 25, "text": "M"}}, self.state)
+        handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 26, "text": "100"}}, self.state)
+        self.assertEqual(read_order_state(self.state.states[1], "order_confirmation"), dict(item, quantity="1", size="M", price="100"))
+
+    def test_wrong_media_preserves_each_order_step_and_repeats_expected_prompt(self) -> None:
+        item = {"platform": "Poizon", "currency": "CNY", "delivery": BUTTON_AUTO_DELIVERY, "link": "https://example.test/item", "quantity": "2", "size": "M", "price": "100"}
+        stages = {
+            "platform": "платформу",
+            "custom_platform": "площадки",
+            "currency:Amazon": "валюту",
+            "delivery:Poizon|CNY": "доставки",
+            "order_link:Poizon|CNY|Air": "ссылку",
+            make_order_state("order_quantity", item): "количество",
+            make_order_state("order_size", item): "размер",
+            make_order_state("order_price", item): "CNY",
+            make_order_state("order_confirmation", item): "Проверьте",
+        }
+        for original, prompt in stages.items():
+            for media in ({"photo": [{"file_id": "wrong"}]}, {"document": {"mime_type": "application/pdf", "file_id": "wrong"}}, {"voice": {"file_id": "wrong"}}, {"sticker": {"file_id": "wrong"}}):
+                with self.subTest(stage=original, media=media):
+                    self.state.states[1] = original
+                    handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 12, **media}}, self.state)
+                    self.assertEqual(self.state.states[1], original)
+                    self.assertIn(prompt, self.last_text())
+
+    def test_text_or_document_instead_of_product_photo_repeats_photo_step(self) -> None:
+        original = "order_photo:Poizon|CNY|Air"
+        self.state.states[1] = original
+        with patch("bot.handlers.product_photo_prompt") as prompt:
+            handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 11, "text": "1"}}, self.state)
+            handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 12, "document": {"mime_type": "application/pdf"}}}, self.state)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertEqual(self.state.states[1], original)
+        handlers.handle_update({"message": {"chat": {"id": 1}, "message_id": 13, "document": {"mime_type": "image/jpeg"}}}, self.state)
+        self.assertEqual(self.state.states[1], "order_link:Poizon|CNY|Air")

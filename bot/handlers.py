@@ -93,6 +93,51 @@ def begin_currency(states: dict[int, str], chat_id: int, platform: str, delivery
         send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Цена указывается в юанях (CNY).\n\n{DELIVERY_PROMPT}", reply_markup=delivery_keyboard())
 
 
+def repeat_step_prompt(chat_id: int, state: BotState) -> bool:
+    current = state.states.get(chat_id, "")
+    stage = current.split(":", 1)[0]
+    if stage == "order_photo":
+        product_photo_prompt(chat_id)
+        return True
+    if stage == "order_confirmation":
+        data = read_order_state(current, stage)
+        items = [*state.order_carts.get(chat_id, []), data]
+        send_message(chat_id, order_summary_text(items), reply_markup=confirmation_keyboard())
+        return True
+
+    prompts = {
+        "platform": ("Выберите платформу кнопкой ниже.", platform_keyboard()),
+        "custom_platform": ("Напишите название площадки.", None),
+        "delivery": (DELIVERY_PROMPT, delivery_keyboard()),
+        "order_link": ("🔗 Пожалуйста, отправьте ссылку на товар. Пример: https://dw4.co/t/A/HnCbd4E8B", None),
+        "order_quantity": ("Укажите количество товара целым положительным числом.", None),
+        "order_size": ("Укажите размер товара или другой вариант.", None),
+        "photo_search": ("🖼 Пришлите фото товара, который нужно найти.", None),
+        "photo_search_description": ("📝 Кратко опишите, что нужно найти: модель, цвет, размер и другие важные детали.", None),
+        "photo_search_price": ("💰 Напишите желаемую стоимость или нажмите «🤝 Согласовать стоимость».", photo_search_price_keyboard()),
+        "calculator_platform": ("Выберите площадку кнопкой ниже.", platform_keyboard()),
+        "calculator_custom_currency": ("Напишите валюту буквами, например USD или CNY.", None),
+        "calculator_currency": ("Выберите валюту кнопкой ниже.", currency_keyboard()),
+        "question": ("Напишите вопрос менеджеру текстом.", None),
+        "tracking": ("Отправьте трек-номер посылки текстом.", None),
+    }
+    if stage == "order_price":
+        data = read_order_state(current, stage)
+        prompt = (f"Укажите положительную цену товара в валюте <b>{escape(data['currency'])}</b>.", None)
+    elif stage == "calculator_amount":
+        prompt = (f"Введите положительную сумму товара в валюте <b>{escape(current.split(':', 1)[1])}</b>.", None)
+    elif stage == "currency":
+        platform = current.split(":", 1)[1]
+        prompt = ("Выберите валюту кнопкой ниже.", currency_keyboard()) if platform in FOREIGN_PLATFORMS else ("Напишите валюту буквами, например CNY, USD или EUR.", None)
+    else:
+        prompt = prompts.get(stage)
+    if prompt is None:
+        return False
+    text, keyboard = prompt
+    send_message(chat_id, text, reply_markup=keyboard, remove_keyboard=keyboard is None)
+    return True
+
+
 def handle_text(chat_id: int, text: str, state: BotState) -> None:
     text = text.strip()
     current = state.states.get(chat_id, "")
@@ -155,6 +200,12 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
     if current == "other_menu" and text == BUTTON_BACK:
         state.states.pop(chat_id, None)
         send_message(chat_id, "Выберите нужный раздел в меню.", reply_markup=main_keyboard())
+        return
+
+    if current.startswith("order_photo:") or current == "photo_search":
+        repeat_step_prompt(chat_id, state)
+        return
+    if not text and repeat_step_prompt(chat_id, state):
         return
 
     if current == "question":
@@ -343,7 +394,9 @@ def handle_photo(chat_id: int, message_id: int, state: BotState) -> None:
         send_message(chat_id, "📝 Кратко опишите, что нужно найти: модель, цвет, размер и другие важные детали.")
         return
     if not current.startswith("order_photo:"):
-        send_message(chat_id, "Отправьте фото после выбора доставки.", reply_markup=main_keyboard()); return
+        if not repeat_step_prompt(chat_id, state):
+            send_message(chat_id, "Отправьте фото после выбора доставки.", reply_markup=main_keyboard())
+        return
     state.order_photo_messages[chat_id] = message_id
     state.states[chat_id] = f"order_link:{current.split(':', 1)[1]}"
     send_message(chat_id, "🔗 <b>Пожалуйста, отправьте ссылку на товар в нужном формате. Пример: https://dw4.co/t/A/HnCbd4E8B</b>")
@@ -396,3 +449,5 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
     if message.get("photo"): handle_photo(chat_id, message["message_id"], state)
     elif message.get("document") and ((message["document"].get("mime_type") or "").startswith("image/") or (message["document"].get("file_name") or "").lower().endswith((".jpg", ".jpeg", ".png", ".webp"))): handle_photo(chat_id, message["message_id"], state)
     elif message.get("text"): handle_text(chat_id, message["text"], state)
+    else:
+        repeat_step_prompt(chat_id, state)
