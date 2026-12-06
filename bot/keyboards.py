@@ -18,7 +18,7 @@ def photo_search_price_keyboard() -> dict[str, Any]:
 
 
 def other_keyboard() -> dict[str, Any]:
-    return {"keyboard": [[BUTTON_FAQ], [BUTTON_TRACKING], [BUTTON_BARAHOLKA], [BUTTON_IOS], [BUTTON_ANDROID], [BUTTON_BACK]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите раздел"}
+    return {"keyboard": [[BUTTON_FAQ], [BUTTON_TRACKING], [BUTTON_IOS], [BUTTON_ANDROID], [BUTTON_BACK]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите раздел"}
 
 
 def platform_keyboard() -> dict[str, Any]:
