@@ -327,8 +327,8 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
     elif text == BUTTON_FAQ: send_message(chat_id, "<b>Частые вопросы</b>\n\n• Срок выкупа: обычно 1–2 рабочих дня.\n• Доставка: рассчитывается отдельно по весу и направлению.\n• Оплата: только внутри этого бота.\n• Для расчёта отправьте ссылку на товар менеджеру.")
     elif text == BUTTON_TRACKING: state.states[chat_id] = "tracking"; send_message(chat_id, "Отправьте трек-номер посылки.")
     elif text == BUTTON_BARAHOLKA: send_message(chat_id, f"Барахолка: <a href=\"{settings.baraholka_url}\">открыть раздел</a>" if settings.baraholka_url else "Раздел пока настраивается.")
-    elif text == BUTTON_IOS: send_message(chat_id, f"<a href=\"{settings.ios_url}\">Открыть App Store</a>" if settings.ios_url else "Ссылка пока настраивается.")
-    elif text == BUTTON_ANDROID: send_message(chat_id, f"<a href=\"{settings.android_url}\">Открыть Google Play</a>" if settings.android_url else "Ссылка пока настраивается.")
+    elif text == BUTTON_IOS: send_message(chat_id, IOS_INSTALL_TEXT)
+    elif text == BUTTON_ANDROID: send_message(chat_id, ANDROID_INSTALL_TEXT)
     else: send_message(chat_id, "Выберите действие в меню.", reply_markup=main_keyboard())
 
 
