@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from decimal import Decimal
+from html import escape
+
+from .config import DATA_DIR, settings
+from .keyboards import KEYBOARD_BUTTONS, main_keyboard
+from .pricing import cny_to_byn, round_money_up
+from .telegram_api import request, send_message
+
+PROFILE = '👤 Мой профиль'
+CART = '🛒 Корзина'
+HOME = '🏠 Главное меню'
+PAY_PREFIX = '💳 Оплатить заказ '
+CONFIRM_PREFIX = '✅ Подтвердить оплату '
+TIMEOUT = 3 * 60 * 60
+
+
+def save(state) -> None:
+    path = DATA_DIR / 'checkout.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'orders': state.payment_orders, 'carts': state.order_carts, 'drafts': {str(customer): current for customer, current in state.states.items() if current.startswith('order_confirmation:')}}, ensure_ascii=False), encoding='utf-8')
+    temporary.replace(path)
+
+
+def load(state) -> None:
+    try:
+        data = json.loads((DATA_DIR / 'checkout.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for key, current in data.get('drafts', {}).items():
+        if isinstance(current, str) and current.startswith('order_confirmation:'):
+            try:
+                state.states[int(key)] = current
+            except ValueError:
+                continue
+    for key, order in data.get('orders', {}).items():
+        if isinstance(order, dict) and isinstance(order.get('customer'), int) and isinstance(order.get('items'), list):
+            state.payment_orders[key] = order
+    for key, items in data.get('carts', {}).items():
+        if isinstance(items, list):
+            try:
+                state.order_carts[int(key)] = items
+            except ValueError:
+                continue
+
+
+def amount_text(items) -> str:
+    totals = {}
+    for item in items:
+        currency = item['currency']
+        value = Decimal(item['price']) * int(item['quantity'])
+        totals[currency] = totals.get(currency, Decimal('0')) + value
+    payable = {}
+    for currency, value in totals.items():
+        target = 'BYN' if currency == 'CNY' else currency
+        payable[target] = payable.get(target, Decimal('0')) + (cny_to_byn(value) if currency == 'CNY' else value)
+    return ', '.join(f'{round_money_up(value)} {escape(currency)}' for currency, value in payable.items())
+
+
+def register_order(state, customer, items) -> str:
+    # Reuse an unfinished submission when the customer retries.
+    for order_id, order in state.payment_orders.items():
+        if order['customer'] == customer and order['status'] == 'sending' and order['items'] == items:
+            return order_id
+    order_id = uuid.uuid4().hex[:12]
+    state.payment_orders[order_id] = {'customer': customer, 'items': items, 'status': 'sending', 'created_at': time.time()}
+    save(state)
+    return order_id
+
+
+def keyboard(state, customer):
+    rows = [[CART]]
+    for order_id, order in state.payment_orders.items():
+        if order['customer'] == customer and order['status'] == 'awaiting_receipt' and order['deadline'] > time.time():
+            rows.append([PAY_PREFIX + order_id])
+    rows.append([HOME])
+    return {'keyboard': rows, 'resize_keyboard': True, 'is_persistent': True}
+
+
+def expire(state) -> None:
+    changed = False
+    for order in state.payment_orders.values():
+        if order['status'] == 'awaiting_receipt' and order['deadline'] <= time.time():
+            order['status'] = 'expired'
+            changed = True
+    if changed:
+        save(state)
+
+
+def notify_expired(state):
+    expire(state)
+    for order in state.payment_orders.values():
+        if order['status'] == 'expired' and not order.get('expiry_notified'):
+            send_message(order['customer'], 'Срок подтверждения оплаты истёк. Для новых реквизитов обратитесь к менеджеру.', reply_markup=keyboard(state, order['customer']))
+            order['expiry_notified'] = True
+            save(state)
+
+
+def show_profile(state, customer):
+    expire(state)
+    statuses = {'sending': 'отправляется', 'awaiting_details': 'ожидает реквизитов менеджера', 'awaiting_receipt': 'ожидает чек', 'receipt_submitted': 'чек отправлен менеджеру на проверку', 'expired': 'срок подтверждения оплаты истёк'}
+    lines = ['👤 <b>Мой профиль</b>']
+    for order_id, order in state.payment_orders.items():
+        if order['customer'] == customer:
+            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\nК оплате: <b>{amount_text(order['items'])}</b>")
+    if len(lines) == 1:
+        lines.append('У вас пока нет оформленных заказов.')
+    # Separate messages keep the profile within Telegram message length limits.
+    for line in lines:
+        send_message(customer, line, reply_markup=keyboard(state, customer))
+
+
+def manager_details(message, customer, state) -> bool:
+    text = (message.get('text') or '').strip()
+    command, _, arguments = text.partition(' ')
+    if command.split('@')[0].lower() not in {'/реквизиты', '/requisites'}:
+        return False
+    sender = message.get('from') or {}
+    username = sender.get('username', '').lower().lstrip('@')
+    if not settings.manager_username or username != settings.manager_username.lower():
+        return True
+    order_id, _, details = arguments.strip().partition(' ')
+    order = state.payment_orders.get(order_id)
+    thread_id = message['message_thread_id']
+    if not order or order['customer'] != customer or order['status'] not in {'awaiting_details', 'awaiting_receipt', 'expired'} or not details.strip():
+        send_message(settings.forum_chat_id, 'Отправьте /реквизиты номер_заказа текст_реквизитов для ожидающего оплату заказа.', message_thread_id=thread_id)
+        return True
+    send_message(customer, f"💳 Заказ <b>{order_id}</b>\nК оплате: <b>{amount_text(order['items'])}</b>\n\nРеквизиты менеджера:\n{escape(details)}\n\nОтправьте чек и подтвердите оплату в течение 3 часов.")
+    order['status'] = 'awaiting_receipt'
+    order['deadline'] = time.time() + TIMEOUT
+    order.pop('receipt', None)
+    order.pop('expiry_notified', None)
+    save(state)
+    send_message(customer, 'Нажмите кнопку оплаты нужного заказа.', reply_markup=keyboard(state, customer))
+    return True
+
+
+def handle_customer(message, state) -> bool:
+    customer = message['chat']['id']
+    text = (message.get('text') or '').strip()
+    expire(state)
+    if text == PROFILE:
+        state.states[customer] = 'profile'
+        show_profile(state, customer)
+        return True
+    if text == HOME:
+        state.states.pop(customer, None)
+        send_message(customer, 'Главное меню', reply_markup=main_keyboard())
+        return True
+    if text == CART:
+        state.states[customer] = 'profile'
+        items = state.order_carts.get(customer, [])
+        send_message(customer, f"🛒 В корзине товаров: {len(items)}" + (f'\nСумма: {amount_text(items)}' if items else ''), reply_markup=keyboard(state, customer))
+        if items:
+            for index, item in enumerate(items, 1):
+                send_message(customer, f"{index}. {escape(item['platform'])} · {escape(item['size'])} · {item['quantity']} шт.\n{escape(item['link'])}")
+            from .constants import BUTTON_CONFIRM_ORDER, BUTTON_ADD_PRODUCT
+            send_message(customer, 'Оформить корзину или добавить товар?', reply_markup={'keyboard': [[BUTTON_CONFIRM_ORDER], [BUTTON_ADD_PRODUCT], [PROFILE]], 'resize_keyboard': True})
+            state.states[customer] = 'cart_review'
+        return True
+    if text.startswith(PAY_PREFIX):
+        order_id = text[len(PAY_PREFIX):]
+        order = state.payment_orders.get(order_id)
+        if not order or order['customer'] != customer or order['status'] != 'awaiting_receipt':
+            send_message(customer, 'Оплата этого заказа сейчас недоступна.', reply_markup=keyboard(state, customer))
+            return True
+        state.states[customer] = 'payment:' + order_id
+        send_message(customer, f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\nПришлите фото или файл с чеком.", reply_markup={'keyboard': [[PROFILE]], 'resize_keyboard': True})
+        return True
+    if text.startswith(CONFIRM_PREFIX):
+        order_id = text[len(CONFIRM_PREFIX):]
+        order = state.payment_orders.get(order_id)
+        if not order or order['customer'] != customer or order['status'] != 'awaiting_receipt' or not order.get('receipt'):
+            send_message(customer, 'Для подтверждения нужен чек и действующий срок оплаты.', reply_markup=keyboard(state, customer))
+            return True
+        thread_id = state.forum_threads[customer]
+        receipt = order['receipt']
+        if not order.get('receipt_forwarded'):
+            method = 'sendPhoto' if receipt['type'] == 'photo' else 'sendDocument'
+            request(method, {'chat_id': settings.forum_chat_id, 'message_thread_id': thread_id, receipt['type']: receipt['file_id'], 'caption': f"Чек по заказу {order_id}. К оплате: {amount_text(order['items'])}. Клиент заявил об оплате, требуется проверка менеджером."})
+            order['receipt_forwarded'] = True
+            save(state)
+        order['status'] = 'receipt_submitted'
+        save(state)
+        state.states[customer] = 'profile'
+        send_message(customer, '✅ Чек отправлен менеджеру на проверку.', reply_markup=keyboard(state, customer))
+        return True
+    current = state.states.get(customer, '')
+    if current.startswith('payment:') and text in KEYBOARD_BUTTONS:
+        state.states[customer] = 'profile'
+        return False
+    if current.startswith('payment:'):
+        order_id = current.split(':', 1)[1]
+        order = state.payment_orders.get(order_id)
+        if not order or order['status'] != 'awaiting_receipt':
+            state.states[customer] = 'profile'
+            send_message(customer, 'Срок подтверждения оплаты истёк. Обратитесь к менеджеру.', reply_markup=keyboard(state, customer))
+            return True
+        if message.get('photo'):
+            receipt = {'type': 'photo', 'file_id': message['photo'][-1]['file_id']}
+        elif message.get('document'):
+            receipt = {'type': 'document', 'file_id': message['document']['file_id']}
+        else:
+            send_message(customer, 'Пришлите фото или файл с чеком, затем подтвердите оплату.')
+            return True
+        order['receipt'] = receipt
+        save(state)
+        send_message(customer, 'Чек прикреплён. Нажмите «Подтвердить оплату».', reply_markup={'keyboard': [[CONFIRM_PREFIX + order_id], [PROFILE]], 'resize_keyboard': True})
+        return True
+    return False

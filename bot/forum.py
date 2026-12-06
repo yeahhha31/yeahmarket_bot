@@ -44,6 +44,7 @@ def _link_message(state: BotState, forum_message_id: int, customer_chat_id: int,
 
 
 def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> int:
+    order_id = next((key for key, order in state.payment_orders.items() if order['customer'] == chat_id and order['status'] == 'sending' and order['items'] == items), '')
     lines = ["📩 <b>Новая заявка</b>", "", f"Клиент: <b>{client_label(state, chat_id)}</b>", ""]
     totals: dict[str, Decimal] = {}
     for number, data in enumerate(items, 1):
@@ -73,6 +74,8 @@ def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> 
         if currency == "CNY":
             rubles = cny_to_byn(total)
             lines.append(f"<b>{rubles} BYN</b>")
+    if order_id:
+        lines.extend([f"Номер заказа: {order_id}", f"Для отправки реквизитов: /реквизиты {order_id} текст_реквизитов"])
     text = "\n".join(lines).rstrip()
     thread_id = get_or_create_topic(state, chat_id, items[0])
     sent = state.order_submission_messages.setdefault(chat_id, {})

@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Any
 
+from . import checkout
 from .config import log, settings
 from .constants import *
 from .forum import client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
@@ -92,11 +93,23 @@ def begin_currency(states: dict[int, str], chat_id: int, platform: str) -> None:
 def handle_text(chat_id: int, text: str, state: BotState) -> None:
     text = text.strip()
     current = state.states.get(chat_id, "")
+    if current == 'cart_review':
+        if text == BUTTON_CONFIRM_ORDER and state.order_carts.get(chat_id):
+            items = state.order_carts[chat_id]
+            state.states[chat_id] = make_order_state('order_confirmation', items[-1])
+            state.order_carts[chat_id] = items[:-1]
+            checkout.save(state)
+            handle_text(chat_id, text, state)
+            return
+        if text == BUTTON_ADD_PRODUCT:
+            state.states[chat_id] = 'platform'
+            send_message(chat_id, 'Выберите платформу:', reply_markup=platform_keyboard())
+            return
     if text.startswith("/start") or text == "/menu":
         state.states.pop(chat_id, None)
         state.delivery_preferences.pop(chat_id, None)
-        state.order_carts.pop(chat_id, None)
         state.order_submission_messages.pop(chat_id, None)
+        checkout.save(state)
         welcome(chat_id)
         return
     if text == BUTTON_END_SUPPORT:
@@ -257,6 +270,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         except (InvalidOperation, AssertionError): send_message(chat_id, "Введите положительную цену."); return
         data = read_order_state(current, "order_price"); data["price"] = str(price); state.states[chat_id] = make_order_state("order_confirmation", data)
         items = [*state.order_carts.get(chat_id, []), data]
+        checkout.save(state)
         send_message(chat_id, order_summary_text(items), reply_markup=confirmation_keyboard()); return
     if current.startswith("order_confirmation:"):
         data = read_order_state(current, "order_confirmation")
@@ -264,13 +278,19 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
             state.delivery_preferences.pop(chat_id, None)
             state.order_carts.pop(chat_id, None)
             state.order_submission_messages.pop(chat_id, None)
-            state.states[chat_id] = "platform"; send_message(chat_id, "Начнём оформление заново. Выберите платформу:", reply_markup=platform_keyboard()); return
+            state.states[chat_id] = "platform"
+            checkout.save(state)
+            send_message(chat_id, "Начнём оформление заново. Выберите платформу:", reply_markup=platform_keyboard()); return
         if text == BUTTON_ADD_PRODUCT:
             state.order_submission_messages.pop(chat_id, None)
             state.order_carts.setdefault(chat_id, []).append(data)
-            state.states[chat_id] = "platform"; send_message(chat_id, "Добавим новый товар. Выберите платформу:", reply_markup=platform_keyboard()); return
+            state.states[chat_id] = "platform"
+            checkout.save(state)
+            send_message(chat_id, "Добавим новый товар. Выберите платформу:", reply_markup=platform_keyboard())
+            return
         if text == BUTTON_CONFIRM_ORDER:
             items = [*state.order_carts.get(chat_id, []), data]
+            order_id = checkout.register_order(state, chat_id, items)
             try:
                 submit_order(state, chat_id, items)
             except (OSError, RuntimeError, ValueError):
@@ -278,15 +298,16 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
                 send_message(chat_id, "Ошибка. Попробуйте позже.", reply_markup=confirmation_keyboard())
                 return
 
+            state.payment_orders[order_id]['status'] = 'awaiting_details'
             state.order_carts.pop(chat_id, None)
             state.states[chat_id] = make_order_state("order_confirmed", data)
+            checkout.save(state)
             send_message(chat_id, f"✅ Заявка отправлена менеджеру.\n\n{order_total_text(items)}", reply_markup=main_keyboard())
             return
         send_message(chat_id, "Выберите «📝 Изменить» или «✅ Верно».", reply_markup=confirmation_keyboard()); return
 
     if text == BUTTON_ORDER:
         state.delivery_preferences.pop(chat_id, None)
-        state.order_carts.pop(chat_id, None)
         state.order_submission_messages.pop(chat_id, None)
         state.states[chat_id] = "platform"; send_message(chat_id, "Выберите платформу:", reply_markup=platform_keyboard())
     elif text == BUTTON_CALCULATOR: state.states[chat_id] = "calculator_platform"; send_message(chat_id, "Выберите площадку для расчёта:", reply_markup=platform_keyboard())
@@ -340,8 +361,21 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
             except (urllib.error.URLError, RuntimeError, ValueError):
                 log.exception("Could not delete synchronized message")
             return
-        if customer is not None and not sender.get("is_bot"): relay_manager(message, customer, state)
+        if customer is not None and not sender.get("is_bot"):
+            if checkout.manager_details(message, customer, state):
+                return
+            relay_manager(message, customer, state)
         return
+    if not sender.get('is_bot'):
+        text = (message.get('text') or '').strip()
+        current = state.states.get(chat_id, '')
+        if text in {checkout.PROFILE, checkout.CART, checkout.HOME}:
+            if current.startswith('order_confirmation:'):
+                state.order_carts.setdefault(chat_id, []).append(read_order_state(current, 'order_confirmation'))
+                state.states[chat_id] = 'profile'
+                checkout.save(state)
+        if checkout.handle_customer(message, state):
+            return
     if chat_id in state.support_sessions and not sender.get("is_bot"):
         if message.get("text") == BUTTON_END_SUPPORT:
             handle_text(chat_id, message["text"], state)

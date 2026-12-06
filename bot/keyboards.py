@@ -6,7 +6,7 @@ from .constants import *
 
 
 def main_keyboard() -> dict[str, Any]:
-    return {"keyboard": [[BUTTON_ORDER], [BUTTON_CALCULATOR], [BUTTON_FIND_BY_PHOTO], [BUTTON_QUESTION], [BUTTON_OTHER_MENU]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите действие"}
+    return {"keyboard": [[BUTTON_ORDER], ["👤 Мой профиль"], [BUTTON_CALCULATOR], [BUTTON_FIND_BY_PHOTO], [BUTTON_QUESTION], [BUTTON_OTHER_MENU]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите действие"}
 
 
 def support_keyboard() -> dict[str, Any]:

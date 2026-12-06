@@ -12,6 +12,8 @@ def _write(path, content: str) -> None:
 
 
 def load(state: BotState) -> None:
+    from .checkout import load as load_checkout
+    load_checkout(state)
     try:
         saved = json.loads(settings.forum_threads.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):

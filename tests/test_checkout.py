@@ -1,0 +1,131 @@
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from bot import checkout, handlers
+from bot.config import settings
+from bot.constants import BUTTON_CONFIRM_ORDER, BUTTON_ADD_PRODUCT
+from bot.state import BotState, make_order_state
+
+
+class CheckoutTests(unittest.TestCase):
+    def setUp(self):
+        self.state = BotState()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        for name, value in [('DATA_DIR', Path(self.temp.name)), ('settings', replace(settings, manager_username='manager'))]:
+            mock = patch.object(checkout, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.sender = patch.object(checkout, 'send_message', return_value={'message_id': 9})
+        self.send = self.sender.start()
+        self.addCleanup(self.sender.stop)
+        self.item = dict(platform='Poizon', currency='CNY', price='100', quantity='2', size='M', link='https://example.com', delivery='Авто')
+        self.order_id = checkout.register_order(self.state, 1, [self.item])
+        self.order = self.state.payment_orders[self.order_id]
+        self.order['status'] = 'awaiting_details'
+        self.state.forum_threads[1] = 70
+
+    def customer(self, **fields):
+        return {'chat': {'id': 1}, 'message_id': 7, **fields}
+
+    def details(self, username='manager', order_id=None):
+        return {'chat': {'id': int(settings.forum_chat_id)}, 'message_id': 8, 'message_thread_id': 70, 'from': {'username': username}, 'text': f'/реквизиты {order_id or self.order_id} Банк <123>'}
+
+    def test_details_gate_and_photo_confirmation(self):
+        self.assertNotIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
+        with patch.object(checkout.time, 'time', return_value=100):
+            checkout.manager_details(self.details(), 1, self.state)
+            self.assertEqual(self.order['deadline'], 10900)
+            self.assertIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
+            checkout.handle_customer(self.customer(text=checkout.PAY_PREFIX + self.order_id), self.state)
+            self.assertIn('109 BYN', self.send.call_args.args[1])
+            checkout.handle_customer(self.customer(photo=[{'file_id': 'receipt-photo'}]), self.state)
+            with patch.object(checkout, 'request', return_value={'message_id': 25}) as request:
+                checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
+                checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[0], 'sendPhoto')
+            self.assertEqual(request.call_args.args[1]['message_thread_id'], 70)
+            self.assertEqual(self.order['status'], 'receipt_submitted')
+
+    def test_document_and_restart_preserve_payment(self):
+        checkout.manager_details(self.details(), 1, self.state)
+        checkout.handle_customer(self.customer(text=checkout.PAY_PREFIX + self.order_id), self.state)
+        checkout.handle_customer(self.customer(document={'file_id': 'receipt-pdf'}), self.state)
+        restored = BotState()
+        restored.forum_threads[1] = 70
+        checkout.load(restored)
+        with patch.object(checkout, 'request', return_value={'message_id': 25}) as request:
+            checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), restored)
+        self.assertEqual(request.call_args.args[0], 'sendDocument')
+        self.assertEqual(request.call_args.args[1]['document'], 'receipt-pdf')
+
+    def test_expiry_blocks_stale_button_and_notifies_once(self):
+        with patch.object(checkout.time, 'time', return_value=100):
+            checkout.manager_details(self.details(), 1, self.state)
+        with patch.object(checkout.time, 'time', return_value=10900):
+            checkout.notify_expired(self.state)
+            self.send.reset_mock()
+            checkout.notify_expired(self.state)
+            self.send.assert_not_called()
+            checkout.handle_customer(self.customer(text=checkout.PAY_PREFIX + self.order_id), self.state)
+            self.assertEqual(self.order['status'], 'expired')
+            self.assertNotIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
+
+    def test_wrong_manager_customer_and_missing_receipt_are_rejected(self):
+        checkout.manager_details(self.details(username='stranger'), 1, self.state)
+        self.assertEqual(self.order['status'], 'awaiting_details')
+        checkout.manager_details(self.details(), 2, self.state)
+        self.assertEqual(self.order['status'], 'awaiting_details')
+        checkout.manager_details(self.details(), 1, self.state)
+        with patch.object(checkout, 'request') as request:
+            checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
+            checkout.handle_customer({'chat': {'id': 2}, 'text': checkout.PAY_PREFIX + self.order_id}, self.state)
+        request.assert_not_called()
+        self.assertEqual(self.order['status'], 'awaiting_receipt')
+
+    def test_receipt_delivery_failure_is_retryable(self):
+        checkout.manager_details(self.details(), 1, self.state)
+        self.order['receipt'] = {'type': 'document', 'file_id': 'receipt'}
+        with patch.object(checkout, 'request', side_effect=RuntimeError('offline')):
+            with self.assertRaises(RuntimeError):
+                checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
+        self.assertEqual(self.order['status'], 'awaiting_receipt')
+        with patch.object(checkout, 'request'):
+            checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
+        self.assertEqual(self.order['status'], 'receipt_submitted')
+
+    def test_profile_saves_current_item_and_cart_can_be_ordered(self):
+        self.state.states[1] = make_order_state('order_confirmation', self.item)
+        handlers.handle_update({'message': self.customer(text=checkout.PROFILE)}, self.state)
+        handlers.handle_update({'message': self.customer(text=checkout.PROFILE)}, self.state)
+        self.assertEqual(self.state.order_carts[1], [self.item])
+        restored = BotState()
+        checkout.load(restored)
+        self.assertEqual(restored.order_carts[1], [self.item])
+        handlers.handle_update({'message': self.customer(text=checkout.CART)}, self.state)
+        with patch.object(handlers, 'submit_order'), patch.object(handlers, 'send_message'):
+            handlers.handle_update({'message': self.customer(text=BUTTON_CONFIRM_ORDER)}, self.state)
+        self.assertNotIn(1, self.state.order_carts)
+        self.assertTrue(self.state.states[1].startswith('order_confirmed:'))
+
+    def test_added_product_does_not_restore_as_duplicate_draft(self):
+        self.state.states[1] = make_order_state('order_confirmation', self.item)
+        with patch.object(handlers, 'send_message'):
+            handlers.handle_text(1, BUTTON_ADD_PRODUCT, self.state)
+        restored = BotState()
+        checkout.load(restored)
+        handlers.handle_update({'message': self.customer(text=checkout.PROFILE)}, restored)
+        self.assertEqual(restored.order_carts[1], [self.item])
+
+    def test_successful_checkout_does_not_restore_confirmation(self):
+        self.state.states[1] = make_order_state('order_confirmation', self.item)
+        with patch.object(handlers, 'send_message'), patch.object(handlers, 'submit_order'):
+            handlers.handle_text(1, BUTTON_CONFIRM_ORDER, self.state)
+        restored = BotState()
+        checkout.load(restored)
+        self.assertNotIn(1, restored.states)
+        self.assertNotIn(1, restored.order_carts)

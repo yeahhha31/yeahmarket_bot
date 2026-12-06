@@ -5,6 +5,7 @@ import time
 import urllib.error
 
 from .config import log, settings
+from .checkout import notify_expired
 from .handlers import handle_update
 from .persistence import load
 from .state import BotState
@@ -24,6 +25,7 @@ def run() -> None:
             if not commands_configured:
                 request("setMyCommands", {"commands": [{"command": "start", "description": "Открыть меню"}, {"command": "cancel", "description": "Отменить действие"}]})
                 commands_configured = True
+            notify_expired(state)
             updates = request("getUpdates", {"offset": offset, "timeout": 25, "allowed_updates": ["message"]})
             for update in updates:
                 offset = update["update_id"] + 1

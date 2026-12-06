@@ -44,7 +44,7 @@ class KeyboardTests(unittest.TestCase):
         main = main_keyboard()
         other = other_keyboard()
 
-        self.assertEqual(main["keyboard"], [[constants.BUTTON_ORDER], [constants.BUTTON_CALCULATOR], [constants.BUTTON_FIND_BY_PHOTO], [constants.BUTTON_QUESTION], [constants.BUTTON_OTHER_MENU]])
+        self.assertEqual(main["keyboard"], [[constants.BUTTON_ORDER], ["👤 Мой профиль"], [constants.BUTTON_CALCULATOR], [constants.BUTTON_FIND_BY_PHOTO], [constants.BUTTON_QUESTION], [constants.BUTTON_OTHER_MENU]])
         self.assertTrue(main["is_persistent"])
         self.assertIn([constants.BUTTON_BACK], other["keyboard"])
 

@@ -16,6 +16,12 @@ class HandlerTests(unittest.TestCase):
         self.messages: list[tuple[tuple, dict]] = []
         self.send_patch = patch("bot.handlers.send_message", side_effect=lambda *args, **kwargs: self.messages.append((args, kwargs)) or {"message_id": 1})
         self.send_patch.start()
+        checkout_send = patch("bot.checkout.send_message", side_effect=lambda *args, **kwargs: self.messages.append((args, kwargs)) or {"message_id": 1})
+        checkout_send.start()
+        self.addCleanup(checkout_send.stop)
+        checkout_save = patch("bot.checkout.save")
+        checkout_save.start()
+        self.addCleanup(checkout_save.stop)
         self.addCleanup(self.send_patch.stop)
         self.request_patch = patch("bot.handlers.request", return_value={"message_id": 99})
         self.request = self.request_patch.start()
@@ -31,7 +37,7 @@ class HandlerTests(unittest.TestCase):
         handlers.handle_text(1, "/start ignored", self.state)
         self.assertNotIn(1, self.state.states)
         self.assertNotIn(1, self.state.delivery_preferences)
-        self.assertNotIn(1, self.state.order_carts)
+        self.assertEqual(self.state.order_carts[1], [{"price": "1"}])
         self.assertIn("Добро пожаловать", self.last_text())
         self.request.assert_not_called()
 

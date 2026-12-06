@@ -15,6 +15,7 @@ def read_order_state(state: str, stage: str) -> dict[str, str]:
 
 class BotState:
     def __init__(self) -> None:
+        self.payment_orders: dict[str, dict] = {}
         self.states: dict[int, str] = {}
         self.order_photo_messages: dict[int, int] = {}
         self.delivery_preferences: dict[int, str] = {}
