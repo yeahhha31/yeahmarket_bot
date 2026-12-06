@@ -158,7 +158,7 @@ class HandlerTests(unittest.TestCase):
 
         self.assertIn("11 BYN", handlers.order_summary_text([cny]))
         total = handlers.order_total_text([cny, usd])
-        self.assertIn("20 CNY", total)
+        self.assertIn("20.0 CNY", total)
         self.assertIn("8 USD", total)
         self.assertIn("11 ₽", total)
 

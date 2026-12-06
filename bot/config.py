@@ -41,6 +41,7 @@ class Settings:
     order_counter: Path
     forum_threads: Path
     message_links: Path
+    support_sessions: Path
     log_level: str
 
     @property
@@ -62,6 +63,7 @@ settings = Settings(
     order_counter=DATA_DIR / "order_counter.txt",
     forum_threads=DATA_DIR / "forum_threads.json",
     message_links=DATA_DIR / "message_links.json",
+    support_sessions=DATA_DIR / "support_sessions.json",
     log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
 )
 

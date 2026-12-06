@@ -10,6 +10,7 @@ from typing import Any
 from .config import log, settings
 from .constants import *
 from .forum import client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
+from .persistence import save_support_sessions
 from .keyboards import *
 from .state import BotState, make_order_state, read_order_state
 from .telegram_api import request, send_local_photo, send_message
@@ -19,6 +20,12 @@ from .validation import check_product_link
 def round_money_up(value: Decimal) -> Decimal:
     """Round positive monetary values up to the nearest whole ruble."""
     return value.quantize(Decimal("1"), rounding=ROUND_CEILING)
+
+
+def round_cny_up(value: Decimal) -> Decimal:
+    """Round CNY up to 0.5 below 30, otherwise to a whole yuan."""
+    step = Decimal("0.5") if value < Decimal("30") else Decimal("1")
+    return (value / step).quantize(Decimal("1"), rounding=ROUND_CEILING) * step
 
 
 def welcome(chat_id: int) -> None:
@@ -34,7 +41,7 @@ def order_summary_text(items: list[dict[str, str]]) -> str:
             f"Ссылка: <a href=\"{link}\">{link}</a>",
             f"Количество: {data['quantity']}",
             f"Размер: {escape(data['size'])}",
-            f"Стоимость в {escape(data['currency'])}: {data['price']}",
+            f"Стоимость в {escape(data['currency'])}: {round_cny_up(Decimal(data['price'])) if data['currency'] == 'CNY' else data['price']}",
         ])
         if data["currency"] == "CNY":
             rubles = round_money_up(Decimal(data["price"]) * Decimal(data["quantity"]) * Decimal("0.495") * Decimal("1.10"))
@@ -52,14 +59,16 @@ def order_total_text(items: list[dict[str, str]]) -> str:
     lines = ["💳 <b>Общая стоимость заказа:</b>"]
     if len(totals) == 1:
         currency, total = next(iter(totals.items()))
-        lines.append(f"<b>{round_money_up(total)} {escape(currency)}</b>")
+        displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
+        lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
         if currency == "CNY":
             rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
             lines.append(f"<b>{rubles} ₽</b>")
     else:
         lines.append("Товары в разных валютах:")
         for currency, total in totals.items():
-            lines.append(f"• <b>{round_money_up(total)} {escape(currency)}</b>")
+            displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
+            lines.append(f"• <b>{displayed_total} {escape(currency)}</b>")
             if currency == "CNY":
                 rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
                 lines.append(f"  └ {rubles} ₽")
@@ -99,6 +108,13 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         state.order_carts.pop(chat_id, None)
         welcome(chat_id)
         return
+    if text == BUTTON_END_SUPPORT:
+        if chat_id in state.support_sessions:
+            state.support_sessions.remove(chat_id)
+            save_support_sessions(state)
+        state.states.pop(chat_id, None)
+        send_message(chat_id, "Общение с поддержкой завершено.", reply_markup=main_keyboard())
+        return
     if text in {"/cancel", "Отмена"}:
         state.states.pop(chat_id, None)
         send_message(chat_id, "Действие отменено. Выберите нужный раздел в меню.", reply_markup=main_keyboard())
@@ -110,6 +126,23 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
     if text == BUTTON_FIND_BY_PHOTO:
         state.states[chat_id] = "photo_search"
         send_message(chat_id, "🖼 Пришлите фото товара, который нужно найти.", reply_markup={"remove_keyboard": True})
+        return
+    if current == "photo_search_description":
+        state.photo_search_requests.setdefault(chat_id, {})["description"] = text
+        state.states[chat_id] = "photo_search_price"
+        send_message(chat_id, "💰 Напишите желаемую стоимость или нажмите «🤝 Согласовать стоимость».", reply_markup=photo_search_price_keyboard())
+        return
+    if current == "photo_search_price":
+        request_data = state.photo_search_requests.get(chat_id, {})
+        price = "Согласовать стоимость" if text == BUTTON_AGREE_PRICE else text
+        try:
+            submit_photo_search(state, chat_id, int(request_data["photo_message_id"]), str(request_data["description"]), price)
+            state.photo_search_requests.pop(chat_id, None)
+            state.states.pop(chat_id, None)
+            send_message(chat_id, "✅ Заявка на поиск товара отправлена менеджеру.", reply_markup=main_keyboard())
+        except (urllib.error.URLError, RuntimeError, ValueError, KeyError):
+            log.exception("Could not submit photo search")
+            send_message(chat_id, "Не удалось отправить заявку. Попробуйте ещё раз.", reply_markup=photo_search_price_keyboard())
         return
     if current == "other_menu" and text == BUTTON_BACK:
         state.states.pop(chat_id, None)
@@ -255,7 +288,12 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         state.order_carts.pop(chat_id, None)
         state.states[chat_id] = "platform"; send_message(chat_id, "Выберите платформу:", reply_markup=platform_keyboard())
     elif text == BUTTON_CALCULATOR: state.states[chat_id] = "calculator_platform"; send_message(chat_id, "Выберите площадку для расчёта:", reply_markup=platform_keyboard())
-    elif text == BUTTON_QUESTION: state.states[chat_id] = "question"; send_message(chat_id, "Напишите свой вопрос одним сообщением.")
+    elif text == BUTTON_QUESTION:
+        state.support_sessions.add(chat_id)
+        save_support_sessions(state)
+        submit_question(state, chat_id, "Клиент подключился к поддержке и ожидает ответа.")
+        state.states[chat_id] = "support"
+        send_message(chat_id, "Вы подключены к поддержке. Напишите сообщение; чтобы завершить общение, нажмите кнопку ниже.", reply_markup=support_keyboard())
     elif text == BUTTON_FAQ: send_message(chat_id, "<b>Частые вопросы</b>\n\n• Срок выкупа: обычно 1–2 рабочих дня.\n• Доставка: рассчитывается отдельно по весу и направлению.\n• Оплата: только внутри этого бота.\n• Для расчёта отправьте ссылку на товар менеджеру.")
     elif text == BUTTON_TRACKING: state.states[chat_id] = "tracking"; send_message(chat_id, "Отправьте трек-номер посылки.")
     elif text == BUTTON_BARAHOLKA: send_message(chat_id, f"Барахолка: <a href=\"{settings.baraholka_url}\">открыть раздел</a>" if settings.baraholka_url else "Раздел пока настраивается.")
@@ -267,13 +305,9 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
 def handle_photo(chat_id: int, message_id: int, state: BotState) -> None:
     current = state.states.get(chat_id, "")
     if current == "photo_search":
-        try:
-            submit_photo_search(state, chat_id, message_id)
-            state.states.pop(chat_id, None)
-            send_message(chat_id, "✅ Фото отправлено менеджеру. Мы попробуем найти этот товар.", reply_markup=main_keyboard())
-        except (urllib.error.URLError, RuntimeError, ValueError):
-            log.exception("Could not submit photo search")
-            send_message(chat_id, "Не удалось отправить фото. Попробуйте ещё раз.", reply_markup=main_keyboard())
+        state.photo_search_requests[chat_id] = {"photo_message_id": message_id}
+        state.states[chat_id] = "photo_search_description"
+        send_message(chat_id, "📝 Кратко опишите, что нужно найти: модель, цвет, размер и другие важные детали.")
         return
     if not current.startswith("order_photo:"):
         send_message(chat_id, "Отправьте фото после выбора доставки.", reply_markup=main_keyboard()); return
@@ -298,6 +332,14 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
                 log.exception("Could not delete synchronized message")
             return
         if customer is not None and not sender.get("is_bot"): relay_manager(message, customer, state)
+        return
+    if chat_id in state.support_sessions and not sender.get("is_bot"):
+        if message.get("text") == BUTTON_END_SUPPORT:
+            handle_text(chat_id, message["text"], state)
+        else:
+            thread_id = state.forum_threads.get(chat_id)
+            if thread_id is not None:
+                relay_customer(message, thread_id, state)
         return
     if chat_id in state.forum_threads and not sender.get("is_bot") and message.get("text"):
         current = state.states.get(chat_id, "")

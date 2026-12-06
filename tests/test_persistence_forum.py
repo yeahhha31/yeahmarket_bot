@@ -141,7 +141,7 @@ class ForumTests(unittest.TestCase):
         text = send.call_args.args[1]
         self.assertIn("A&amp;B", text)
         self.assertNotIn("Категория", text)
-        self.assertIn("25.00 CNY", text)
+        self.assertIn("25.0 CNY", text)
         self.assertIn("14 ₽", text)
         self.assertIn("a=1&amp;b=2", text)
         self.assertEqual(request.call_args.args[0], "copyMessage")

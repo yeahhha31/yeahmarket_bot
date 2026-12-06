@@ -13,6 +13,16 @@ def _write(path, content: str) -> None:
 
 def load(state: BotState) -> None:
     try:
+        sessions = json.loads(settings.support_sessions.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        sessions = []
+    if isinstance(sessions, list):
+        for chat_id in sessions:
+            try:
+                state.support_sessions.add(int(chat_id))
+            except (TypeError, ValueError):
+                continue
+    try:
         saved = json.loads(settings.forum_threads.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         saved = {}
@@ -49,6 +59,10 @@ def save(state: BotState) -> None:
 
 def save_message_links(state: BotState) -> None:
     _write(settings.message_links, json.dumps({str(k): v for k, v in state.message_links.items()}, ensure_ascii=False, indent=2))
+
+
+def save_support_sessions(state: BotState) -> None:
+    _write(settings.support_sessions, json.dumps(sorted(state.support_sessions)))
 
 
 def next_order_number() -> int:

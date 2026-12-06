@@ -24,3 +24,5 @@ class BotState:
         self.thread_users: dict[int, int] = {}
         # forum message id -> customer chat/message ids for synchronized deletion
         self.message_links: dict[int, dict[str, int | None]] = {}
+        self.support_sessions: set[int] = set()
+        self.photo_search_requests: dict[int, dict[str, str | int]] = {}

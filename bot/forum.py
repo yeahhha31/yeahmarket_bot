@@ -14,6 +14,11 @@ def round_money_up(value: Decimal) -> Decimal:
     return value.quantize(Decimal("1"), rounding=ROUND_CEILING)
 
 
+def round_cny_up(value: Decimal) -> Decimal:
+    step = Decimal("0.5") if value < Decimal("30") else Decimal("1")
+    return (value / step).quantize(Decimal("1"), rounding=ROUND_CEILING) * step
+
+
 def get_or_create_topic(state: BotState, chat_id: int, order_data: dict[str, str]) -> int:
     if chat_id in state.forum_threads:
         return state.forum_threads[chat_id]
@@ -48,9 +53,12 @@ def _link_message(state: BotState, forum_message_id: int, customer_chat_id: int,
 
 def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> int:
     lines = ["📩 <b>Новая заявка</b>", "", f"Клиент: <b>{client_label(state, chat_id)}</b>", ""]
+    totals: dict[str, Decimal] = {}
     for number, data in enumerate(items, 1):
         price = Decimal(data["price"])
         total = price * int(data["quantity"])
+        totals[data["currency"]] = totals.get(data["currency"], Decimal("0")) + total
+        displayed_total = round_cny_up(total) if data["currency"] == "CNY" else round_money_up(total)
         link = escape(data["link"], quote=True)
         lines.extend([
             f"<b>Товар {number}</b>",
@@ -60,12 +68,19 @@ def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> 
             f"Ссылка: <a href=\"{link}\">{link}</a>",
             f"Количество: <b>{data['quantity']}</b>",
             f"Размер: <b>{escape(data['size'])}</b>",
-            f"Стоимость: <b>{total} {escape(data['currency'])}</b>",
+            f"Стоимость: <b>{displayed_total} {escape(data['currency'])}</b>",
         ])
         if data["currency"] == "CNY":
             rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
             lines.append(f"Стоимость в рублях: <b>{rubles} ₽</b>")
         lines.append("")
+    lines.append("<b>Общая стоимость заказа:</b>")
+    for currency, total in totals.items():
+        displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
+        lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
+        if currency == "CNY":
+            rubles = round_money_up(total * Decimal("0.495") * Decimal("1.10"))
+            lines.append(f"<b>{rubles} ₽</b>")
     text = "\n".join(lines).rstrip()
     thread_id = get_or_create_topic(state, chat_id, items[0])
     forum_text = send_message(settings.forum_chat_id, text, message_thread_id=thread_id)
@@ -82,7 +97,7 @@ def submit_question(state: BotState, chat_id: int, question: str) -> None:
     send_message(settings.forum_chat_id, f"❓ <b>Вопрос клиента</b>\n\n{escape(question)}", message_thread_id=thread_id)
 
 
-def submit_photo_search(state: BotState, chat_id: int, message_id: int) -> None:
+def submit_photo_search(state: BotState, chat_id: int, message_id: int, description: str, price: str) -> None:
     thread_id = get_or_create_topic(state, chat_id, {"platform": "Поиск по фото"})
     copied = request("copyMessage", {
         "chat_id": settings.forum_chat_id,
@@ -91,11 +106,13 @@ def submit_photo_search(state: BotState, chat_id: int, message_id: int) -> None:
         "message_thread_id": thread_id,
     })
     _link_message(state, copied["message_id"], chat_id, message_id)
-    send_message(
+    forum_text = send_message(
         settings.forum_chat_id,
-        f"🔎 Клиент хочет найти товар по фото.\n👤 Клиент: {client_label(state, chat_id)}",
+        f"🔎 <b>Поиск товара по фото</b>\n👤 Клиент: {client_label(state, chat_id)}\n"
+        f"📝 ТЗ: {escape(description)}\n💰 Желаемая стоимость: {escape(price)}",
         message_thread_id=thread_id,
     )
+    _link_message(state, forum_text["message_id"], chat_id)
 
 
 def relay_customer(message: dict[str, Any], thread_id: int, state: BotState) -> None:

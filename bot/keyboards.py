@@ -9,6 +9,14 @@ def main_keyboard() -> dict[str, Any]:
     return {"keyboard": [[BUTTON_ORDER], [BUTTON_CALCULATOR], [BUTTON_FIND_BY_PHOTO], [BUTTON_QUESTION], [BUTTON_OTHER_MENU]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите действие"}
 
 
+def support_keyboard() -> dict[str, Any]:
+    return {"keyboard": [[BUTTON_END_SUPPORT]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Сообщение поддержке"}
+
+
+def photo_search_price_keyboard() -> dict[str, Any]:
+    return {"keyboard": [[BUTTON_AGREE_PRICE]], "resize_keyboard": True, "one_time_keyboard": True, "input_field_placeholder": "Желаемая стоимость"}
+
+
 def other_keyboard() -> dict[str, Any]:
     return {"keyboard": [[BUTTON_FAQ], [BUTTON_TRACKING], [BUTTON_BARAHOLKA], [BUTTON_IOS], [BUTTON_ANDROID], [BUTTON_BACK]], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Выберите раздел"}
 
