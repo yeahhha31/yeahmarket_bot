@@ -23,6 +23,9 @@ class HandlerTests(unittest.TestCase):
         checkout_save.start()
         self.addCleanup(checkout_save.stop)
         self.addCleanup(self.send_patch.stop)
+        title_patch = patch("bot.handlers.sync_topic_title")
+        title_patch.start()
+        self.addCleanup(title_patch.stop)
         self.request_patch = patch("bot.handlers.request", return_value={"message_id": 99})
         self.request = self.request_patch.start()
         self.addCleanup(self.request_patch.stop)
@@ -259,7 +262,9 @@ class HandlerTests(unittest.TestCase):
         relay_manager.assert_called_once()
 
         self.state.forum_threads[2] = 71
-        handlers.handle_update({"message": {"chat": {"id": 2}, "message_id": 6, "from": {"first_name": "Buyer"}, "text": "hello"}}, self.state)
+        with patch("bot.handlers.relay_customer") as relay:
+            handlers.handle_update({"message": {"chat": {"id": 2}, "message_id": 6, "from": {"first_name": "Buyer"}, "text": "hello"}}, self.state)
+        relay.assert_called_once()
 
     def test_handle_update_handles_document_image_and_manager_delete_command(self) -> None:
         with patch("bot.handlers.handle_photo") as photo:
@@ -297,7 +302,7 @@ class HandlerTests(unittest.TestCase):
                 handlers.handle_text(1, "/start", self.state)
                 handlers.handle_text(1, BUTTON_ORDER, self.state)
                 handlers.handle_text(1, "Poizon", self.state)
-                self.assertEqual(self.state.states[1], "delivery:Poizon|CNY")
+                self.assertEqual(self.state.states[1], f"order_photo:Poizon|CNY|{delivery}")
 
     def test_unexpected_photo_at_quantity_repeats_prompt_and_continues_order(self) -> None:
         item = {"platform": "Poizon", "currency": "CNY", "delivery": BUTTON_AUTO_DELIVERY, "link": "https://example.test/item", "photo_message_id": "22"}

@@ -15,6 +15,7 @@ def read_order_state(state: str, stage: str) -> dict[str, str]:
 
 class BotState:
     def __init__(self) -> None:
+        self.last_update_id: int | None = None
         self.payment_orders: dict[str, dict] = {}
         self.states: dict[int, str] = {}
         self.order_photo_messages: dict[int, int] = {}
@@ -23,6 +24,9 @@ class BotState:
         # Customer chat -> Telegram IDs by position (0 is the order summary).
         self.order_submission_messages: dict[int, dict[int, int]] = {}
         self.customer_profiles: dict[int, dict[str, str]] = {}
+        self.topic_numbers: dict[int, int] = {}
+        self.topic_titles: dict[int, str] = {}
+        self.order_drafts: dict[int, str] = {}
         self.forum_threads: dict[int, int] = {}
         self.thread_users: dict[int, int] = {}
         # forum message id -> customer chat/message ids for synchronized deletion

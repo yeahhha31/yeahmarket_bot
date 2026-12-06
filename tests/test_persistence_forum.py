@@ -138,7 +138,7 @@ class ForumTests(unittest.TestCase):
         self.assertEqual(state.forum_threads, {7: 70})
         self.assertEqual(state.thread_users, {70: 7})
         self.assertEqual(request.call_args.args[0], "createForumTopic")
-        self.assertIn("Заявка 9 | A&B | @buyer", request.call_args.args[1]["name"])
+        self.assertIn("Заявка №9 | @buyer", request.call_args.args[1]["name"])
         save.assert_called_once_with(state)
 
     def test_submit_order_formats_escapes_and_links_text_and_photo(self) -> None:
@@ -205,3 +205,33 @@ class ForumTests(unittest.TestCase):
         request.assert_any_call("deleteMessage", {"chat_id": settings.forum_chat_id, "message_id": 50})
         request.assert_any_call("deleteMessage", {"chat_id": 7, "message_id": 8})
         save.assert_called_once_with(state)
+
+    def test_customer_has_one_topic_across_support_orders_photo_search_and_restart(self) -> None:
+        state = BotState()
+        state.customer_profiles[7] = {"username": "buyer", "first_name": "Buyer"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = replace(settings, forum_threads=root/'topics.json', order_counter=root/'counter.txt', message_links=root/'links.json', support_sessions=root/'support.json')
+            with patch('bot.persistence.settings', paths), patch('bot.forum.request', return_value={"message_thread_id": 70}) as request:
+                self.assertEqual(forum.get_or_create_topic(state, 7, {'platform': 'Общение'}), 70)
+                self.assertEqual(forum.get_or_create_topic(state, 7, {'platform': 'Poizon'}), 70)
+                restored = BotState()
+                persistence.load(restored)
+                self.assertEqual(forum.get_or_create_topic(restored, 7, {'platform': 'Поиск по фото'}), 70)
+                request.assert_called_once()
+                self.assertEqual(request.call_args.args[1]['name'], 'Заявка №1 | @buyer')
+                self.assertEqual(restored.topic_numbers[7], 1)
+
+    def test_username_change_renames_same_topic_without_creating_another(self) -> None:
+        state = BotState()
+        state.forum_threads[7] = 70
+        state.topic_numbers[7] = 5
+        state.customer_profiles[7] = {'first_name': 'Анна', 'last_name': 'Тест'}
+        with patch('bot.forum.save'), patch('bot.forum.request', return_value=True) as request:
+            forum.get_or_create_topic(state, 7, {})
+            self.assertEqual(request.call_args.args[1]['name'], 'Заявка №5 | Анна Тест')
+            state.customer_profiles[7]['username'] = 'anna'
+            forum.get_or_create_topic(state, 7, {})
+            self.assertEqual(request.call_args.args[1]['name'], 'Заявка №5 | @anna')
+        self.assertEqual([call.args[0] for call in request.call_args_list], ['editForumTopic', 'editForumTopic'])
+        self.assertEqual(state.forum_threads[7], 70)

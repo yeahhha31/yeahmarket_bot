@@ -97,3 +97,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(request.call_args_list[0].args[0], "setMyCommands")
         self.assertEqual(request.call_args_list[1].args, ("getUpdates", {"offset": 0, "timeout": 25, "allowed_updates": ["message"]}))
         self.assertEqual(request.call_args_list[2].args, ("getUpdates", {"offset": 5, "timeout": 25, "allowed_updates": ["message"]}))
+
+    def test_run_resumes_saved_update_offset_and_checkpoints_processed_update(self) -> None:
+        update = {'update_id': 45, 'message': {'chat': {'id': 1}, 'text': '/start'}}
+        def restore(state):
+            state.last_update_id = 44
+        with patch('bot.runtime.settings', replace(settings, token='token')), patch('bot.runtime.load', side_effect=restore), patch('bot.runtime.handle_update'), patch('bot.runtime.save_checkout') as save, patch('bot.runtime.request', side_effect=[{}, [update], RuntimeError('stop')]) as request, patch('bot.runtime.log'), patch('bot.runtime.time.sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                runtime.run()
+        self.assertEqual(request.call_args_list[1].args[1]['offset'], 45)
+        self.assertEqual(request.call_args_list[2].args[1]['offset'], 46)
+        self.assertEqual(save.call_args.args[0].last_update_id, 45)

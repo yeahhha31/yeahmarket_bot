@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 from html import escape
 
-from .config import DATA_DIR, settings
+from .config import DATA_DIR, log, settings
 from .keyboards import KEYBOARD_BUTTONS, main_keyboard
 from .pricing import cny_to_byn, round_money_up
 from .telegram_api import request, send_message
@@ -17,13 +17,37 @@ HOME = '🏠 Главное меню'
 PAY_PREFIX = '💳 Оплатить заказ '
 CONFIRM_PREFIX = '✅ Подтвердить оплату '
 TIMEOUT = 3 * 60 * 60
+RESUME = '▶️ Продолжить оформление'
+ORDER_STAGES = {'platform', 'custom_platform', 'currency', 'delivery', 'order_photo', 'order_link', 'order_quantity', 'order_size', 'order_price', 'order_confirmation'}
+
+
+def is_order_state(current):
+    return current.split(':', 1)[0] in ORDER_STAGES
+
+
+def pause_order(state, customer):
+    current = state.states.get(customer, '')
+    if is_order_state(current):
+        state.order_drafts[customer] = current
+        state.states[customer] = 'profile'
+        save(state)
 
 
 def save(state) -> None:
     path = DATA_DIR / 'checkout.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'orders': state.payment_orders, 'carts': state.order_carts, 'drafts': {str(customer): current for customer, current in state.states.items() if current.startswith('order_confirmation:')}}, ensure_ascii=False), encoding='utf-8')
+    data = {
+        'last_update_id': state.last_update_id,
+        'orders': state.payment_orders,
+        'carts': state.order_carts,
+        'drafts': {str(customer): current for customer, current in state.states.items() if is_order_state(current) or current.startswith('payment:')},
+        'paused_drafts': state.order_drafts,
+        'delivery': state.delivery_preferences,
+        'photos': state.order_photo_messages,
+        'submissions': state.order_submission_messages,
+    }
+    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
     temporary.replace(path)
 
 
@@ -34,8 +58,13 @@ def load(state) -> None:
         return
     if not isinstance(data, dict):
         return
+    if isinstance(data.get('last_update_id'), int):
+        state.last_update_id = data['last_update_id']
+    for field in ('drafts', 'orders', 'carts', 'paused_drafts', 'delivery', 'photos', 'submissions'):
+        if not isinstance(data.get(field, {}), dict):
+            data[field] = {}
     for key, current in data.get('drafts', {}).items():
-        if isinstance(current, str) and current.startswith('order_confirmation:'):
+        if isinstance(current, str) and (is_order_state(current) or current.startswith('payment:')):
             try:
                 state.states[int(key)] = current
             except ValueError:
@@ -48,6 +77,22 @@ def load(state) -> None:
             try:
                 state.order_carts[int(key)] = items
             except ValueError:
+                continue
+
+    for field, destination in (
+        ('paused_drafts', state.order_drafts), ('delivery', state.delivery_preferences),
+        ('photos', state.order_photo_messages),
+    ):
+        for key, value in data.get(field, {}).items():
+            try:
+                destination[int(key)] = value
+            except ValueError:
+                continue
+    for key, progress in data.get('submissions', {}).items():
+        if isinstance(progress, dict):
+            try:
+                state.order_submission_messages[int(key)] = {int(position): int(message_id) for position, message_id in progress.items()}
+            except (TypeError, ValueError):
                 continue
 
 
@@ -77,6 +122,8 @@ def register_order(state, customer, items) -> str:
 
 def keyboard(state, customer):
     rows = [[CART]]
+    if customer in state.order_drafts:
+        rows.append([RESUME])
     for order_id, order in state.payment_orders.items():
         if order['customer'] == customer and order['status'] == 'awaiting_receipt' and order['deadline'] > time.time():
             rows.append([PAY_PREFIX + order_id])
@@ -98,7 +145,11 @@ def notify_expired(state):
     expire(state)
     for order in state.payment_orders.values():
         if order['status'] == 'expired' and not order.get('expiry_notified'):
-            send_message(order['customer'], 'Срок подтверждения оплаты истёк. Для новых реквизитов обратитесь к менеджеру.', reply_markup=keyboard(state, order['customer']))
+            try:
+                send_message(order['customer'], 'Срок подтверждения оплаты истёк. Для новых реквизитов обратитесь к менеджеру.', reply_markup=keyboard(state, order['customer']))
+            except (OSError, RuntimeError):
+                log.warning('Could not send payment expiry notification to %s', order['customer'])
+                continue
             order['expiry_notified'] = True
             save(state)
 
@@ -137,6 +188,7 @@ def manager_details(message, customer, state) -> bool:
     order['deadline'] = time.time() + TIMEOUT
     order.pop('receipt', None)
     order.pop('expiry_notified', None)
+    order.pop('receipt_forwarded', None)
     save(state)
     send_message(customer, 'Нажмите кнопку оплаты нужного заказа.', reply_markup=keyboard(state, customer))
     return True
@@ -146,6 +198,16 @@ def handle_customer(message, state) -> bool:
     customer = message['chat']['id']
     text = (message.get('text') or '').strip()
     expire(state)
+    if text == RESUME:
+        draft = state.order_drafts.pop(customer, None)
+        if draft:
+            state.states[customer] = draft
+            save(state)
+            from .handlers import repeat_step_prompt
+            repeat_step_prompt(customer, state)
+        else:
+            show_profile(state, customer)
+        return True
     if text == PROFILE:
         state.states[customer] = 'profile'
         show_profile(state, customer)
@@ -162,7 +224,7 @@ def handle_customer(message, state) -> bool:
             for index, item in enumerate(items, 1):
                 send_message(customer, f"{index}. {escape(item['platform'])} · {escape(item['size'])} · {item['quantity']} шт.\n{escape(item['link'])}")
             from .constants import BUTTON_CONFIRM_ORDER, BUTTON_ADD_PRODUCT
-            send_message(customer, 'Оформить корзину или добавить товар?', reply_markup={'keyboard': [[BUTTON_CONFIRM_ORDER], [BUTTON_ADD_PRODUCT], [PROFILE]], 'resize_keyboard': True})
+            send_message(customer, 'Оформить корзину или добавить товар?', reply_markup={'keyboard': [[BUTTON_CONFIRM_ORDER], [BUTTON_ADD_PRODUCT]] + ([[RESUME]] if customer in state.order_drafts else []) + [[PROFILE]], 'resize_keyboard': True})
             state.states[customer] = 'cart_review'
         return True
     if text.startswith(PAY_PREFIX):
@@ -172,7 +234,7 @@ def handle_customer(message, state) -> bool:
             send_message(customer, 'Оплата этого заказа сейчас недоступна.', reply_markup=keyboard(state, customer))
             return True
         state.states[customer] = 'payment:' + order_id
-        send_message(customer, f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\nПришлите фото или файл с чеком.", reply_markup={'keyboard': [[PROFILE]], 'resize_keyboard': True})
+        send_message(customer, f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\nПришлите фото или файл с чеком.", reply_markup={'keyboard': ([[CONFIRM_PREFIX + order_id]] if order.get('receipt') else []) + [[PROFILE]], 'resize_keyboard': True})
         return True
     if text.startswith(CONFIRM_PREFIX):
         order_id = text[len(CONFIRM_PREFIX):]
@@ -193,7 +255,7 @@ def handle_customer(message, state) -> bool:
         send_message(customer, '✅ Чек отправлен менеджеру на проверку.', reply_markup=keyboard(state, customer))
         return True
     current = state.states.get(customer, '')
-    if current.startswith('payment:') and text in KEYBOARD_BUTTONS:
+    if current.startswith('payment:') and (text in KEYBOARD_BUTTONS or text.startswith('/')):
         state.states[customer] = 'profile'
         return False
     if current.startswith('payment:'):

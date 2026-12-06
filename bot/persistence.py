@@ -8,7 +8,9 @@ from .state import BotState
 
 def _write(path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
 
 
 def load(state: BotState) -> None:
@@ -23,11 +25,18 @@ def load(state: BotState) -> None:
     for customer_id, thread_id in saved.items():
         try:
             customer = int(customer_id)
-            thread = int(thread_id)
-        except (TypeError, ValueError):
+            thread = int(thread_id["thread_id"] if isinstance(thread_id, dict) else thread_id)
+        except (TypeError, ValueError, KeyError):
             continue
         state.forum_threads[customer] = thread
         state.thread_users[thread] = customer
+        if isinstance(thread_id, dict):
+            if isinstance(thread_id.get("number"), int):
+                state.topic_numbers[customer] = thread_id["number"]
+            if isinstance(thread_id.get("title"), str):
+                state.topic_titles[customer] = thread_id["title"]
+            if isinstance(thread_id.get("profile"), dict):
+                state.customer_profiles[customer] = thread_id["profile"]
     try:
         sessions = json.loads(settings.support_sessions.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
@@ -58,7 +67,16 @@ def load(state: BotState) -> None:
 
 
 def save(state: BotState) -> None:
-    _write(settings.forum_threads, json.dumps({str(k): v for k, v in state.forum_threads.items()}, ensure_ascii=False, indent=2))
+    records = {
+        str(customer): {
+            "thread_id": thread,
+            "number": state.topic_numbers.get(customer),
+            "title": state.topic_titles.get(customer, ""),
+            "profile": state.customer_profiles.get(customer, {}),
+        }
+        for customer, thread in state.forum_threads.items()
+    }
+    _write(settings.forum_threads, json.dumps(records, ensure_ascii=False, indent=2))
 
 
 def save_message_links(state: BotState) -> None:
@@ -74,6 +92,12 @@ def next_order_number() -> int:
         current = int(settings.order_counter.read_text(encoding="utf-8").strip() or "0")
     except (FileNotFoundError, ValueError):
         current = 0
+    try:
+        records = json.loads(settings.forum_threads.read_text(encoding="utf-8"))
+        used = [record["number"] for record in records.values() if isinstance(record, dict) and isinstance(record.get("number"), int)]
+        current = max([current, *used])
+    except (OSError, ValueError, AttributeError):
+        pass
     number = current + 1
     _write(settings.order_counter, str(number))
     return number

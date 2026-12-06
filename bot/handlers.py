@@ -10,7 +10,7 @@ from typing import Any
 from . import checkout
 from .config import log, settings
 from .constants import *
-from .forum import client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
+from .forum import sync_topic_title, client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
 from .persistence import save_support_sessions
 from .pricing import cny_to_byn, round_cny_up, round_money_up
 from .keyboards import *
@@ -251,7 +251,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         currency = current.split(":", 1)[1]
         try:
             amount = Decimal(text.replace(",", ".").replace("₽", ""))
-            if amount <= 0: raise InvalidOperation
+            if not amount.is_finite() or amount <= 0: raise InvalidOperation
         except InvalidOperation:
             send_message(chat_id, f"Введите положительное число в валюте <b>{currency}</b>, например: <b>299</b>."); return
         state.states.pop(chat_id, None)
@@ -320,7 +320,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
     if current.startswith("order_size:"):
         data = read_order_state(current, "order_size"); data["size"] = text; state.states[chat_id] = make_order_state("order_price", data); send_message(chat_id, f"Укажите цену товара в валюте <b>{data['currency']}</b>."); return
     if current.startswith("order_price:"):
-        try: price = Decimal(text.replace(",", ".").replace("¥", "").replace("￥", "")); assert price > 0
+        try: price = Decimal(text.replace(",", ".").replace("¥", "").replace("￥", "")); assert price.is_finite() and price > 0
         except (InvalidOperation, AssertionError): send_message(chat_id, "Введите положительную цену."); return
         data = read_order_state(current, "order_price"); data["price"] = str(price); state.states[chat_id] = make_order_state("order_confirmation", data)
         items = [*state.order_carts.get(chat_id, []), data]
@@ -361,7 +361,11 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
         send_message(chat_id, "Выберите «📝 Изменить» или «✅ Верно».", reply_markup=confirmation_keyboard()); return
 
     if text == BUTTON_ORDER:
-        state.delivery_preferences.pop(chat_id, None)
+        saved_delivery = next((item['delivery'] for item in state.order_carts.get(chat_id, []) if item.get('delivery') in {BUTTON_AIR_DELIVERY, BUTTON_AUTO_DELIVERY}), None)
+        if saved_delivery:
+            state.delivery_preferences[chat_id] = saved_delivery
+        else:
+            state.delivery_preferences.pop(chat_id, None)
         state.order_submission_messages.pop(chat_id, None)
         state.states[chat_id] = "platform"; send_message(chat_id, "Выберите платформу:", reply_markup=platform_keyboard())
     elif text == BUTTON_CALCULATOR: state.states[chat_id] = "calculator_platform"; send_message(chat_id, "Выберите площадку для расчёта:", reply_markup=platform_keyboard())
@@ -403,10 +407,22 @@ def handle_photo(chat_id: int, message_id: int, state: BotState) -> None:
 
 
 def handle_update(update: dict[str, Any], state: BotState) -> None:
+    try:
+        _handle_update(update, state)
+    finally:
+        checkout.save(state)
+
+
+def _handle_update(update: dict[str, Any], state: BotState) -> None:
     message = update.get("message")
     if not message or not message.get("chat"): return
     chat_id = message["chat"]["id"]; sender = message.get("from") or {}
     state.customer_profiles[chat_id] = {"username": sender.get("username", ""), "first_name": sender.get("first_name", "Клиент"), "last_name": sender.get("last_name", "")}
+    if chat_id in state.forum_threads:
+        try:
+            sync_topic_title(state, chat_id)
+        except (OSError, RuntimeError):
+            log.exception("Could not update customer topic title")
     if str(chat_id) == settings.forum_chat_id:
         customer = state.thread_users.get(message.get("message_thread_id"))
         command = (message.get("text") or "").strip().lower().split("@", 1)[0]
@@ -425,25 +441,48 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
     if not sender.get('is_bot'):
         text = (message.get('text') or '').strip()
         current = state.states.get(chat_id, '')
-        if text in {checkout.PROFILE, checkout.CART, checkout.HOME}:
-            if current.startswith('order_confirmation:'):
+        navigation = {button for keyboard in (main_keyboard(), other_keyboard()) for row in keyboard['keyboard'] for button in row} - {BUTTON_BACK}
+        if text in navigation or text in {checkout.PROFILE, checkout.CART, checkout.HOME}:
+            if text == BUTTON_ORDER and chat_id in state.order_drafts:
+                state.states[chat_id] = state.order_drafts.pop(chat_id)
+                repeat_step_prompt(chat_id, state)
+                return
+            if text == BUTTON_ORDER and checkout.is_order_state(current):
+                repeat_step_prompt(chat_id, state)
+                return
+            if text in {checkout.PROFILE, checkout.CART, checkout.HOME} and current.startswith('order_confirmation:'):
                 state.order_carts.setdefault(chat_id, []).append(read_order_state(current, 'order_confirmation'))
+                state.order_drafts.pop(chat_id, None)
                 state.states[chat_id] = 'profile'
                 checkout.save(state)
-        if checkout.handle_customer(message, state):
+            else:
+                checkout.pause_order(state, chat_id)
+            if chat_id in state.support_sessions:
+                state.support_sessions.discard(chat_id)
+                save_support_sessions(state)
+            if text in navigation and text != checkout.PROFILE:
+                state.states.pop(chat_id, None)
+        try:
+            if checkout.handle_customer(message, state):
+                return
+        except (OSError, RuntimeError):
+            log.exception("Could not complete profile or payment action")
+            send_message(chat_id, "Не удалось выполнить действие. Повторите нажатие кнопки — данные сохранены.")
             return
     if chat_id in state.support_sessions and not sender.get("is_bot"):
-        if message.get("text") == BUTTON_END_SUPPORT:
+        if message.get("text") == BUTTON_END_SUPPORT or (message.get("text") or "").startswith("/"):
+            state.support_sessions.discard(chat_id)
+            save_support_sessions(state)
             handle_text(chat_id, message["text"], state)
         else:
             thread_id = state.forum_threads.get(chat_id)
             if thread_id is not None:
                 relay_customer(message, thread_id, state)
         return
-    if chat_id in state.forum_threads and not sender.get("is_bot") and message.get("text"):
+    if chat_id in state.forum_threads and not sender.get("is_bot"):
         current = state.states.get(chat_id, "")
-        text = message["text"].strip()
-        if current.startswith("order_confirmed:") and text not in KEYBOARD_BUTTONS and not text.startswith("/"):
+        text = (message.get("text") or "").strip()
+        if (current in {"", "profile"} or current.startswith("order_confirmed:")) and text not in KEYBOARD_BUTTONS and not text.startswith("/"):
             relay_customer(message, state.forum_threads[chat_id], state)
             return
     if message.get("photo"): handle_photo(chat_id, message["message_id"], state)

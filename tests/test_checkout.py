@@ -12,6 +12,9 @@ from bot.state import BotState, make_order_state
 
 class CheckoutTests(unittest.TestCase):
     def setUp(self):
+        title_patch = patch("bot.handlers.sync_topic_title")
+        title_patch.start()
+        self.addCleanup(title_patch.stop)
         self.state = BotState()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -129,3 +132,20 @@ class CheckoutTests(unittest.TestCase):
         checkout.load(restored)
         self.assertNotIn(1, restored.states)
         self.assertNotIn(1, restored.order_carts)
+
+    def test_expiry_delivery_failure_does_not_block_other_customers(self):
+        self.order.update(status='awaiting_receipt', deadline=0)
+        other = dict(self.order, customer=2)
+        self.state.payment_orders['other'] = other
+        with patch.object(checkout, 'send_message', side_effect=[RuntimeError('blocked'), {'message_id': 3}]) as send:
+            checkout.notify_expired(self.state)
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(other['expiry_notified'])
+        self.assertFalse(self.order.get('expiry_notified', False))
+
+    def test_resending_requisites_clears_previous_receipt_progress(self):
+        self.order.update(status='expired', receipt={'type': 'photo', 'file_id': 'old'}, receipt_forwarded=True)
+        checkout.manager_details(self.details(), 1, self.state)
+        self.assertNotIn('receipt', self.order)
+        self.assertNotIn('receipt_forwarded', self.order)
+        self.assertEqual(self.order['status'], 'awaiting_receipt')

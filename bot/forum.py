@@ -4,24 +4,49 @@ from decimal import Decimal
 from html import escape
 from typing import Any
 
-from .config import settings
+from .config import log, settings
 from .persistence import next_order_number, save, save_message_links
 from .pricing import cny_to_byn, round_cny_up, round_money_up
 from .state import BotState
 from .telegram_api import request, send_message
 
 
+def sync_topic_title(state: BotState, chat_id: int) -> None:
+    profile = state.customer_profiles.get(chat_id)
+    if not profile:
+        return
+    if chat_id not in state.topic_numbers:
+        state.topic_numbers[chat_id] = next_order_number()
+        save(state)
+    username = (profile.get("username") or "").strip().lstrip("@")
+    name = f"@{username}" if username else " ".join(filter(None, (profile.get("first_name"), profile.get("last_name")))) or "Клиент"
+    title = f"Заявка №{state.topic_numbers[chat_id]} | {name}"[:128]
+    if state.topic_titles.get(chat_id) == title:
+        return
+    try:
+        request("editForumTopic", {"chat_id": settings.forum_chat_id, "message_thread_id": state.forum_threads[chat_id], "name": title})
+    except RuntimeError as exc:
+        if "TOPIC_NOT_MODIFIED" not in str(exc):
+            raise
+    state.topic_titles[chat_id] = title
+    save(state)
+
+
 def get_or_create_topic(state: BotState, chat_id: int, order_data: dict[str, str]) -> int:
     if chat_id in state.forum_threads:
+        sync_topic_title(state, chat_id)
         return state.forum_threads[chat_id]
     profile = state.customer_profiles.get(chat_id, {})
-    username = profile.get("username", "").strip().lstrip("@")
-    customer_name = f"@{username}" if username else " ".join(x for x in (profile.get("first_name", "Клиент"), profile.get("last_name", "")) if x) or "Клиент"
-    topic_name = f"Заявка {next_order_number()} | {order_data.get('platform', 'Общение')} | {customer_name}"
-    topic = request("createForumTopic", {"chat_id": settings.forum_chat_id, "name": topic_name[:128]})
+    username = (profile.get("username") or "").strip().lstrip("@")
+    name = f"@{username}" if username else " ".join(filter(None, (profile.get("first_name"), profile.get("last_name")))) or "Клиент"
+    if chat_id not in state.topic_numbers:
+        state.topic_numbers[chat_id] = next_order_number()
+    title = f"Заявка №{state.topic_numbers[chat_id]} | {name}"[:128]
+    topic = request("createForumTopic", {"chat_id": settings.forum_chat_id, "name": title})
     thread_id = topic["message_thread_id"]
     state.forum_threads[chat_id] = thread_id
     state.thread_users[thread_id] = chat_id
+    state.topic_titles[chat_id] = title
     save(state)
     return thread_id
 
@@ -41,6 +66,8 @@ def _link_message(state: BotState, forum_message_id: int, customer_chat_id: int,
         "customer_message_id": customer_message_id,
     }
     save_message_links(state)
+    from .checkout import save as save_checkout
+    save_checkout(state)
 
 
 def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> int:
