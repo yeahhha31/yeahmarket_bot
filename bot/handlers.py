@@ -81,10 +81,13 @@ def product_photo_prompt(chat_id: int) -> None:
             log.warning("Could not delete waiting message")
 
 
-def begin_currency(states: dict[int, str], chat_id: int, platform: str) -> None:
+def begin_currency(states: dict[int, str], chat_id: int, platform: str, delivery: str | None = None) -> None:
     if platform in FOREIGN_PLATFORMS:
         states[chat_id] = f"currency:{platform}"
         send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Укажите валюту товара:", reply_markup=currency_keyboard())
+    elif delivery:
+        states[chat_id] = f"order_photo:{platform}|CNY|{delivery}"
+        product_photo_prompt(chat_id)
     else:
         states[chat_id] = f"delivery:{platform}|CNY"
         send_message(chat_id, f"Платформа <b>{platform}</b> выбрана. Цена указывается в юанях (CNY).\n\n{DELIVERY_PROMPT}", reply_markup=delivery_keyboard())
@@ -212,7 +215,7 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
             state.states.pop(chat_id, None); send_message(chat_id, "Выберите нужный раздел.", reply_markup=main_keyboard()); return
         if text == BUTTON_CUSTOM_PLATFORM:
             state.states[chat_id] = "custom_platform"; send_message(chat_id, "Напишите название площадки."); return
-        if text in PLATFORM_BUTTONS: begin_currency(state.states, chat_id, text)
+        if text in PLATFORM_BUTTONS: begin_currency(state.states, chat_id, text, state.delivery_preferences.get(chat_id))
         else: send_message(chat_id, "Выберите платформу кнопкой ниже.", reply_markup=platform_keyboard())
         return
     if current == "custom_platform":

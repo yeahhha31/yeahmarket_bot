@@ -271,3 +271,30 @@ class HandlerTests(unittest.TestCase):
         with patch("bot.handlers.settings", manager_settings), patch("bot.handlers.delete_forum_message_and_copy") as delete:
             handlers.handle_update({"message": {"chat": {"id": -1003904305474}, "message_thread_id": 70, "message_id": 6, "reply_to_message": {"message_id": 5}, "from": {"username": "yeahhha31"}, "text": "/delete@bot"}}, self.state)
         delete.assert_called_once()
+
+    def test_delivery_is_reused_when_adding_products_on_different_platforms(self) -> None:
+        for delivery in (BUTTON_AIR_DELIVERY, BUTTON_AUTO_DELIVERY):
+            with self.subTest(delivery=delivery), patch("bot.handlers.product_photo_prompt") as photo:
+                self.state = BotState()
+                handlers.handle_text(1, BUTTON_ORDER, self.state)
+                handlers.handle_text(1, "Poizon", self.state)
+                self.assertEqual(self.state.states[1], "delivery:Poizon|CNY")
+                handlers.handle_text(1, delivery, self.state)
+                self.state.states[1] = make_order_state("order_confirmation", {"price": "10", "delivery": delivery})
+                handlers.handle_text(1, BUTTON_ADD_PRODUCT, self.state)
+                photo.reset_mock()
+                handlers.handle_text(1, "Taobao", self.state)
+                self.assertEqual(self.state.states[1], f"order_photo:Taobao|CNY|{delivery}")
+                photo.assert_called_once_with(1)
+
+                # A foreign item still follows its existing currency selection.
+                self.state.states[1] = "platform"
+                handlers.handle_text(1, "Amazon", self.state)
+                self.assertEqual(self.state.states[1], "currency:Amazon")
+                handlers.handle_text(1, BUTTON_USD, self.state)
+                self.assertEqual(self.state.states[1], "order_photo:Amazon|USD|Не указана")
+
+                handlers.handle_text(1, "/start", self.state)
+                handlers.handle_text(1, BUTTON_ORDER, self.state)
+                handlers.handle_text(1, "Poizon", self.state)
+                self.assertEqual(self.state.states[1], "delivery:Poizon|CNY")
