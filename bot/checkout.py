@@ -157,11 +157,12 @@ def notify_expired(state):
 
 def show_profile(state, customer):
     expire(state)
-    statuses = {'sending': 'отправляется', 'awaiting_details': 'ожидает реквизитов менеджера', 'awaiting_receipt': 'ожидает чек', 'receipt_submitted': 'чек отправлен менеджеру на проверку', 'expired': 'срок подтверждения оплаты истёк'}
+    statuses = {'sending': 'отправляется', 'awaiting_details': 'ожидает реквизитов менеджера', 'awaiting_receipt': 'ожидает чек', 'receipt_submitted': 'чек отправлен менеджеру на проверку', 'paid': 'оплата подтверждена', 'expired': 'срок подтверждения оплаты истёк'}
     lines = ['👤 <b>Мой профиль</b>']
     for order_id, order in state.payment_orders.items():
         if order['customer'] == customer:
-            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\nК оплате: <b>{amount_text(order['items'])}</b>")
+            amount_label = 'Сумма заказа' if order['status'] == 'paid' else 'К оплате'
+            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\n{amount_label}: <b>{amount_text(order['items'])}</b>")
     if len(lines) == 1:
         lines.append('У вас пока нет оформленных заказов.')
     # Separate messages keep the profile within Telegram message length limits.
@@ -169,18 +170,54 @@ def show_profile(state, customer):
         send_message(customer, line, reply_markup=keyboard(state, customer))
 
 
-def manager_details(message, customer, state) -> bool:
+def confirm_payment(state, customer, order_id, thread_id) -> None:
+    order = state.payment_orders.get(order_id)
+    if not order or order['customer'] != customer:
+        response = 'Заказ в этой теме не найден. Используйте /оплачено номер_заказа.'
+    elif order['status'] not in {'receipt_submitted', 'paid'}:
+        response = 'Подтверждение оплаты доступно после отправки чека клиентом.'
+    elif order.get('payment_confirmation_notified'):
+        response = f'Оплата заказа <b>{order_id}</b> уже подтверждена.'
+    else:
+        if order['status'] == 'receipt_submitted':
+            order['status'] = 'paid'
+            try:
+                save(state)
+            except OSError:
+                order['status'] = 'receipt_submitted'
+                raise
+        try:
+            send_message(customer, f'✅ Менеджер подтвердил оплату заказа <b>{order_id}</b>.')
+        except (OSError, RuntimeError):
+            log.exception('Could not notify customer about confirmed payment')
+            response = f'Оплата заказа <b>{order_id}</b> подтверждена. Повторите команду, чтобы снова отправить уведомление клиенту.'
+        else:
+            order['payment_confirmation_notified'] = True
+            save(state)
+            response = f'✅ Оплата заказа <b>{order_id}</b> подтверждена. Клиент уведомлён.'
+    send_message(settings.forum_chat_id, response, message_thread_id=thread_id)
+
+
+def manager_payment_command(message, customer, state) -> bool:
     text = (message.get('text') or '').strip()
-    command, _, arguments = text.partition(' ')
-    if command.split('@')[0].lower() not in {'/реквизиты', '/requisites'}:
+    parts = text.split(maxsplit=1)
+    if not parts:
+        return False
+    command = parts[0].split('@', 1)[0].lower()
+    if command not in {'/реквизиты', '/requisites', '/оплачено'}:
         return False
     sender = message.get('from') or {}
     username = sender.get('username', '').lower().lstrip('@')
     if not settings.manager_username or username != settings.manager_username.lower():
         return True
-    order_id, _, details = arguments.strip().partition(' ')
-    order = state.payment_orders.get(order_id)
+    arguments = parts[1] if len(parts) == 2 else ''
     thread_id = message['message_thread_id']
+    if command == '/оплачено':
+        confirm_payment(state, customer, arguments, thread_id)
+        return True
+
+    order_id, _, details = arguments.partition(' ')
+    order = state.payment_orders.get(order_id)
     if not order or order['customer'] != customer or order['status'] not in {'awaiting_details', 'awaiting_receipt', 'expired'} or not details.strip():
         send_message(settings.forum_chat_id, 'Отправьте /реквизиты номер_заказа текст_реквизитов для ожидающего оплату заказа.', message_thread_id=thread_id)
         return True
@@ -250,7 +287,15 @@ def handle_customer(message, state) -> bool:
         receipt = order['receipt']
         if not order.get('receipt_forwarded'):
             method = 'sendPhoto' if receipt['type'] == 'photo' else 'sendDocument'
-            request(method, {'chat_id': settings.forum_chat_id, 'message_thread_id': thread_id, receipt['type']: receipt['file_id'], 'caption': f"Чек по заказу {order_id}. К оплате: {amount_text(order['items'])}. Клиент заявил об оплате, требуется проверка менеджером."})
+            request(method, {
+                'chat_id': settings.forum_chat_id,
+                'message_thread_id': thread_id,
+                receipt['type']: receipt['file_id'],
+                'caption': (
+                    f"Чек по заказу {order_id}. К оплате: {amount_text(order['items'])}.\n"
+                    f"После проверки чека отправьте /оплачено {order_id}"
+                ),
+            })
             order['receipt_forwarded'] = True
             save(state)
         order['status'] = 'receipt_submitted'

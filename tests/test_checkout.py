@@ -40,7 +40,7 @@ class CheckoutTests(unittest.TestCase):
     def test_details_gate_and_photo_confirmation(self):
         self.assertNotIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
         with patch.object(checkout.time, 'time', return_value=100):
-            checkout.manager_details(self.details(), 1, self.state)
+            checkout.manager_payment_command(self.details(), 1, self.state)
             self.assertEqual(self.order['deadline'], 10900)
             self.assertIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
             checkout.handle_customer(self.customer(text=checkout.PAY_PREFIX + self.order_id), self.state)
@@ -55,7 +55,7 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(self.order['status'], 'receipt_submitted')
 
     def test_document_and_restart_preserve_payment(self):
-        checkout.manager_details(self.details(), 1, self.state)
+        checkout.manager_payment_command(self.details(), 1, self.state)
         checkout.handle_customer(self.customer(text=checkout.PAY_PREFIX + self.order_id), self.state)
         checkout.handle_customer(self.customer(document={'file_id': 'receipt-pdf'}), self.state)
         restored = BotState()
@@ -68,7 +68,7 @@ class CheckoutTests(unittest.TestCase):
 
     def test_expiry_blocks_stale_button_and_notifies_once(self):
         with patch.object(checkout.time, 'time', return_value=100):
-            checkout.manager_details(self.details(), 1, self.state)
+            checkout.manager_payment_command(self.details(), 1, self.state)
         with patch.object(checkout.time, 'time', return_value=10900):
             checkout.notify_expired(self.state)
             self.send.reset_mock()
@@ -79,11 +79,11 @@ class CheckoutTests(unittest.TestCase):
             self.assertNotIn([checkout.PAY_PREFIX + self.order_id], checkout.keyboard(self.state, 1)['keyboard'])
 
     def test_wrong_manager_customer_and_missing_receipt_are_rejected(self):
-        checkout.manager_details(self.details(username='stranger'), 1, self.state)
+        checkout.manager_payment_command(self.details(username='stranger'), 1, self.state)
         self.assertEqual(self.order['status'], 'awaiting_details')
-        checkout.manager_details(self.details(), 2, self.state)
+        checkout.manager_payment_command(self.details(), 2, self.state)
         self.assertEqual(self.order['status'], 'awaiting_details')
-        checkout.manager_details(self.details(), 1, self.state)
+        checkout.manager_payment_command(self.details(), 1, self.state)
         with patch.object(checkout, 'request') as request:
             checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
             checkout.handle_customer({'chat': {'id': 2}, 'text': checkout.PAY_PREFIX + self.order_id}, self.state)
@@ -91,7 +91,7 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(self.order['status'], 'awaiting_receipt')
 
     def test_receipt_delivery_failure_is_retryable(self):
-        checkout.manager_details(self.details(), 1, self.state)
+        checkout.manager_payment_command(self.details(), 1, self.state)
         self.order['receipt'] = {'type': 'document', 'file_id': 'receipt'}
         with patch.object(checkout, 'request', side_effect=RuntimeError('offline')):
             with self.assertRaises(RuntimeError):
@@ -148,7 +148,37 @@ class CheckoutTests(unittest.TestCase):
 
     def test_resending_requisites_clears_previous_receipt_progress(self):
         self.order.update(status='expired', receipt={'type': 'photo', 'file_id': 'old'}, receipt_forwarded=True)
-        checkout.manager_details(self.details(), 1, self.state)
+        checkout.manager_payment_command(self.details(), 1, self.state)
         self.assertNotIn('receipt', self.order)
         self.assertNotIn('receipt_forwarded', self.order)
         self.assertEqual(self.order['status'], 'awaiting_receipt')
+
+    def test_manager_approval_requires_receipt_and_matching_customer(self):
+        message = self.details()
+        message['text'] = f'/оплачено {self.order_id}'
+        checkout.manager_payment_command(message, 1, self.state)
+        self.assertEqual(self.order['status'], 'awaiting_details')
+        self.assertIn('после отправки чека', self.send.call_args.args[1])
+        self.order['status'] = 'receipt_submitted'
+
+        self.send.reset_mock()
+        checkout.manager_payment_command({**message, 'from': {'username': 'stranger'}}, 1, self.state)
+        self.send.assert_not_called()
+        checkout.manager_payment_command(message, 2, self.state)
+        self.assertEqual(self.order['status'], 'receipt_submitted')
+        self.assertIn('не найден', self.send.call_args.args[1])
+
+    def test_manager_can_retry_failed_notification_after_approval(self):
+        self.order['status'] = 'receipt_submitted'
+        message = self.details()
+        message['text'] = f'/оплачено {self.order_id}'
+        with patch.object(checkout.log, 'exception'):
+            self.send.side_effect = [OSError('offline'), {'message_id': 50}]
+            checkout.manager_payment_command(message, 1, self.state)
+        self.assertEqual(self.order['status'], 'paid')
+        self.assertFalse(self.order.get('payment_confirmation_notified'))
+        self.send.side_effect = None
+        restored = BotState()
+        checkout.load(restored)
+        checkout.manager_payment_command(message, 1, restored)
+        self.assertTrue(restored.payment_orders[self.order_id]['payment_confirmation_notified'])

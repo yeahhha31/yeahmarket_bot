@@ -101,6 +101,17 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(len(receipt_calls), 1)
         self.assertEqual(receipt_calls[0]['message_thread_id'], thread)
         self.assertIn('218 BYN', receipt_calls[0]['caption'])
+        self.assertIn(f'/оплачено {order_id}', receipt_calls[0]['caption'])
+        approval = {'chat': {'id': -1001}, 'from': {'username': 'manager'}, 'message_thread_id': thread, 'message_id': 501, 'text': f'/оплачено {order_id}'}
+        handlers.handle_update({'message': approval}, self.state)
+        self.reload()
+        handlers.handle_update({'message': approval}, self.state)
+        self.assertEqual(self.state.payment_orders[order_id]['status'], 'paid')
+        notices = [payload for method, payload in self.calls if method == 'sendMessage' and payload['chat_id'] == 1 and 'Менеджер подтвердил оплату' in payload['text']]
+        self.assertEqual(len(notices), 1)
+        self.send(checkout.PROFILE)
+        self.assertIn('оплата подтверждена', self.calls[-1][1]['text'])
+        self.assertNotIn([checkout.PAY_PREFIX + order_id], self.calls[-1][1]['reply_markup']['keyboard'])
         self.send(BUTTON_FIND_BY_PHOTO)
         self.send(photo=[{'file_id': 'search'}])
         self.send('Нужны кроссовки')

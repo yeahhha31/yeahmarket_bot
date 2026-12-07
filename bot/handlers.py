@@ -434,7 +434,7 @@ def _handle_update(update: dict[str, Any], state: BotState) -> None:
                 log.exception("Could not delete synchronized message")
             return
         if customer is not None and not sender.get("is_bot"):
-            if checkout.manager_details(message, customer, state):
+            if checkout.manager_payment_command(message, customer, state):
                 return
             relay_manager(message, customer, state)
         return
