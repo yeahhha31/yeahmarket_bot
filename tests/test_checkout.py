@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from bot import checkout, handlers
+from bot import checkout, handlers, persistence
 from bot.config import settings
 from bot.constants import BUTTON_ADD_PRODUCT, BUTTON_CHECKOUT_CART, BUTTON_CONFIRM_ORDER
 from bot.state import BotState, make_order_state
@@ -18,8 +18,12 @@ class CheckoutTests(unittest.TestCase):
         self.state = BotState()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        for name, value in [('DATA_DIR', Path(self.temp.name)), ('settings', replace(settings, manager_username='manager'))]:
-            mock = patch.object(checkout, name, value)
+        root = Path(self.temp.name)
+        test_settings = replace(settings, manager_username='manager', forum_threads=root/'threads.json',
+                                message_links=root/'links.json', support_sessions=root/'support.json',
+                                order_counter=root/'counter.txt')
+        for module in (checkout, persistence):
+            mock = patch.object(module, 'settings', test_settings)
             mock.start()
             self.addCleanup(mock.stop)
         self.sender = patch.object(checkout, 'send_message', return_value={'message_id': 9})
@@ -60,7 +64,7 @@ class CheckoutTests(unittest.TestCase):
         checkout.handle_customer(self.customer(document={'file_id': 'receipt-pdf'}), self.state)
         restored = BotState()
         restored.forum_threads[1] = 70
-        checkout.load(restored)
+        persistence.load(restored)
         with patch.object(checkout, 'request', return_value={'message_id': 25}) as request:
             checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), restored)
         self.assertEqual(request.call_args.args[0], 'sendDocument')
@@ -107,7 +111,7 @@ class CheckoutTests(unittest.TestCase):
         handlers.handle_update({'message': self.customer(text=checkout.PROFILE)}, self.state)
         self.assertEqual(self.state.order_carts[1], [self.item])
         restored = BotState()
-        checkout.load(restored)
+        persistence.load(restored)
         self.assertEqual(restored.order_carts[1], [self.item])
         handlers.handle_update({'message': self.customer(text=checkout.CART)}, self.state)
         rows = self.send.call_args.kwargs['reply_markup']['keyboard']
@@ -123,7 +127,7 @@ class CheckoutTests(unittest.TestCase):
         with patch.object(handlers, 'send_message'):
             handlers.handle_text(1, BUTTON_ADD_PRODUCT, self.state)
         restored = BotState()
-        checkout.load(restored)
+        persistence.load(restored)
         handlers.handle_update({'message': self.customer(text=checkout.PROFILE)}, restored)
         self.assertEqual(restored.order_carts[1], [self.item])
 
@@ -132,8 +136,8 @@ class CheckoutTests(unittest.TestCase):
         with patch.object(handlers, 'send_message'), patch.object(handlers, 'submit_order'):
             handlers.handle_text(1, BUTTON_CONFIRM_ORDER, self.state)
         restored = BotState()
-        checkout.load(restored)
-        self.assertNotIn(1, restored.states)
+        persistence.load(restored)
+        self.assertTrue(restored.states[1].startswith('order_confirmed:'))
         self.assertNotIn(1, restored.order_carts)
 
     def test_expiry_delivery_failure_does_not_block_other_customers(self):
@@ -179,7 +183,7 @@ class CheckoutTests(unittest.TestCase):
         self.assertFalse(self.order.get('payment_confirmation_notified'))
         self.send.side_effect = None
         restored = BotState()
-        checkout.load(restored)
+        persistence.load(restored)
         checkout.manager_payment_command(message, 1, restored)
         self.assertTrue(restored.payment_orders[self.order_id]['payment_confirmation_notified'])
 

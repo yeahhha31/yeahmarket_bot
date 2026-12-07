@@ -12,3 +12,6 @@ order_counter.txt
 
 checkout.json
 checkout.tmp
+
+support_sessions.json
+bot.sqlite3*

@@ -11,7 +11,7 @@ from . import checkout
 from .config import log, settings
 from .constants import *
 from .forum import sync_topic_title, client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
-from .persistence import save_support_sessions
+from .persistence import save as save_support_sessions
 from .pricing import cny_to_byn, line_amounts, order_amounts, round_money_up
 from .keyboards import *
 from .state import BotState, make_order_state, read_order_state
@@ -202,7 +202,9 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
             send_message(chat_id, "Ошибка. Попробуйте позже.")
         return
     if current == "tracking":
+        state.tracking_numbers.setdefault(chat_id, {}).setdefault(text, time.time())
         state.states.pop(chat_id, None)
+        checkout.save(state)
         send_message(chat_id, f"Номер <b>{escape(text)}</b> записан. Проверить статус можно у перевозчика или менеджера.", reply_markup=main_keyboard())
         return
     if current == "calculator_platform":
@@ -408,12 +410,6 @@ def _handle_update(update: dict[str, Any], state: BotState) -> None:
     message = update.get("message")
     if not message or not message.get("chat"): return
     chat_id = message["chat"]["id"]; sender = message.get("from") or {}
-    state.customer_profiles[chat_id] = {"username": sender.get("username", ""), "first_name": sender.get("first_name", "Клиент"), "last_name": sender.get("last_name", "")}
-    if chat_id in state.forum_threads:
-        try:
-            sync_topic_title(state, chat_id)
-        except (OSError, RuntimeError):
-            log.exception("Could not update customer topic title")
     if str(chat_id) == settings.forum_chat_id:
         customer = state.thread_users.get(message.get("message_thread_id"))
         command = (message.get("text") or "").strip().lower().split("@", 1)[0]
@@ -429,6 +425,12 @@ def _handle_update(update: dict[str, Any], state: BotState) -> None:
                 return
             relay_manager(message, customer, state)
         return
+    state.customer_profiles[chat_id] = {"username": sender.get("username", ""), "first_name": sender.get("first_name", "Клиент"), "last_name": sender.get("last_name", "")}
+    if chat_id in state.forum_threads:
+        try:
+            sync_topic_title(state, chat_id)
+        except (OSError, RuntimeError):
+            log.exception("Could not update customer topic title")
     if not sender.get('is_bot'):
         text = (message.get('text') or '').strip()
         current = state.states.get(chat_id, '')

@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from decimal import Decimal
 from html import escape
 
-from .config import DATA_DIR, log, settings
+from .config import log, settings
 from .constants import BUTTON_ADD_PRODUCT, BUTTON_CHECKOUT_CART
 from .keyboards import KEYBOARD_BUTTONS, main_keyboard
+from .persistence import save
 from .pricing import cny_to_byn, order_amounts, round_money_up
 from .telegram_api import request, send_message
+from .state import ORDER_STAGES
 
 PROFILE = '👤 Мой профиль'
 CART = '🛒 Корзина'
@@ -20,7 +21,6 @@ CONFIRM_PREFIX = '✅ Подтвердить оплату '
 MANAGER_CONFIRM_PREFIX = 'paid:'
 TIMEOUT = 3 * 60 * 60
 RESUME = '▶️ Продолжить оформление'
-ORDER_STAGES = {'platform', 'custom_platform', 'currency', 'delivery', 'order_photo', 'order_link', 'order_quantity', 'order_size', 'order_price', 'order_confirmation'}
 
 
 def is_order_state(current):
@@ -33,69 +33,6 @@ def pause_order(state, customer):
         state.order_drafts[customer] = current
         state.states[customer] = 'profile'
         save(state)
-
-
-def save(state) -> None:
-    path = DATA_DIR / 'checkout.json'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.tmp')
-    data = {
-        'last_update_id': state.last_update_id,
-        'orders': state.payment_orders,
-        'carts': state.order_carts,
-        'drafts': {str(customer): current for customer, current in state.states.items() if is_order_state(current) or current.startswith('payment:')},
-        'paused_drafts': state.order_drafts,
-        'delivery': state.delivery_preferences,
-        'photos': state.order_photo_messages,
-        'submissions': state.order_submission_messages,
-    }
-    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-    temporary.replace(path)
-
-
-def load(state) -> None:
-    try:
-        data = json.loads((DATA_DIR / 'checkout.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
-    if isinstance(data.get('last_update_id'), int):
-        state.last_update_id = data['last_update_id']
-    for field in ('drafts', 'orders', 'carts', 'paused_drafts', 'delivery', 'photos', 'submissions'):
-        if not isinstance(data.get(field, {}), dict):
-            data[field] = {}
-    for key, current in data.get('drafts', {}).items():
-        if isinstance(current, str) and (is_order_state(current) or current.startswith('payment:')):
-            try:
-                state.states[int(key)] = current
-            except ValueError:
-                continue
-    for key, order in data.get('orders', {}).items():
-        if isinstance(order, dict) and isinstance(order.get('customer'), int) and isinstance(order.get('items'), list):
-            state.payment_orders[key] = order
-    for key, items in data.get('carts', {}).items():
-        if isinstance(items, list):
-            try:
-                state.order_carts[int(key)] = items
-            except ValueError:
-                continue
-
-    for field, destination in (
-        ('paused_drafts', state.order_drafts), ('delivery', state.delivery_preferences),
-        ('photos', state.order_photo_messages),
-    ):
-        for key, value in data.get(field, {}).items():
-            try:
-                destination[int(key)] = value
-            except ValueError:
-                continue
-    for key, progress in data.get('submissions', {}).items():
-        if isinstance(progress, dict):
-            try:
-                state.order_submission_messages[int(key)] = {int(position): int(message_id) for position, message_id in progress.items()}
-            except (TypeError, ValueError):
-                continue
 
 
 def amount_text(items) -> str:

@@ -4,7 +4,7 @@ from html import escape
 from typing import Any
 
 from .config import log, settings
-from .persistence import next_order_number, save, save_message_links
+from .persistence import next_order_number, save
 from .pricing import line_amounts, order_amounts
 from .state import BotState
 from .telegram_api import request, send_message
@@ -64,9 +64,7 @@ def _link_message(state: BotState, forum_message_id: int, customer_chat_id: int,
         "customer_chat_id": customer_chat_id,
         "customer_message_id": customer_message_id,
     }
-    save_message_links(state)
-    from .checkout import save as save_checkout
-    save_checkout(state)
+    save(state)
 
 
 def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> int:
@@ -169,4 +167,4 @@ def delete_forum_message_and_copy(state: BotState, message: dict[str, Any]) -> N
         request("deleteMessage", {"chat_id": settings.forum_chat_id, "message_id": int(message["message_id"])})
     except (RuntimeError, ValueError):
         pass
-    save_message_links(state)
+    save(state)

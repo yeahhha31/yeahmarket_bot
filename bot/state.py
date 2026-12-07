@@ -3,6 +3,12 @@ from __future__ import annotations
 import json
 
 
+ORDER_STAGES = {
+    'platform', 'custom_platform', 'currency', 'delivery', 'order_photo',
+    'order_link', 'order_quantity', 'order_size', 'order_price', 'order_confirmation',
+}
+
+
 def make_order_state(stage: str, data: dict[str, str]) -> str:
     return f"{stage}:{json.dumps(data, ensure_ascii=False)}"
 
@@ -16,6 +22,7 @@ def read_order_state(state: str, stage: str) -> dict[str, str]:
 class BotState:
     def __init__(self) -> None:
         self.last_update_id: int | None = None
+        self.tracking_numbers: dict[int, dict[str, float]] = {}
         self.payment_orders: dict[str, dict] = {}
         self.states: dict[int, str] = {}
         self.order_photo_messages: dict[int, int] = {}

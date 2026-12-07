@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -33,7 +35,6 @@ class PersistenceTests(unittest.TestCase):
         state.forum_threads = {10: 101}
         state.message_links = {501: {"customer_chat_id": 10, "customer_message_id": 77}}
         persistence.save(state)
-        persistence.save_message_links(state)
 
         restored = BotState()
         persistence.load(restored)
@@ -83,7 +84,7 @@ class PersistenceTests(unittest.TestCase):
     def test_order_counter_starts_at_one_and_increments(self) -> None:
         self.assertEqual(persistence.next_order_number(), 1)
         self.assertEqual(persistence.next_order_number(), 2)
-        self.assertEqual(self.paths["order_counter"].read_text(encoding="utf-8"), "2")
+        self.assertFalse(self.paths["order_counter"].exists())
 
     def test_invalid_order_counter_is_recovered(self) -> None:
         self.paths["order_counter"].write_text("broken", encoding="utf-8")
@@ -100,12 +101,38 @@ class PersistenceTests(unittest.TestCase):
         with patch("bot.persistence.settings", test_settings):
             state = BotState()
             persistence.save(state)
-            persistence.save_message_links(state)
             persistence.next_order_number()
 
-        self.assertTrue((nested / "threads.json").exists())
-        self.assertTrue((nested / "links.json").exists())
-        self.assertEqual((nested / "counter.txt").read_text(encoding="utf-8"), "1")
+        self.assertTrue((nested / "bot.sqlite3").exists())
+
+    def test_imports_legacy_order_items_payment_and_metadata_once(self):
+        item = {"currency": "CNY", "price": "30", "quantity": "1", "platform": "Taobao"}
+        order = {"customer": 10, "status": "receipt_submitted", "created_at": 123.0,
+                 "items": [item], "payment_amount": "17 BYN", "receipt_message_id": 88}
+        legacy = {"last_update_id": 77, "orders": {"old-order": order}, "carts": {"10": [item]}}
+        checkout_file = Path(self.temp_dir.name) / "checkout.json"
+        checkout_file.write_text(json.dumps(legacy), encoding="utf-8")
+        self.paths["forum_threads"].write_text('{"10": {"thread_id": 101, "number": 12}}', encoding="utf-8")
+        self.paths["order_counter"].write_text("9", encoding="utf-8")
+
+        state = BotState()
+        persistence.load(state)
+        self.assertEqual(state.payment_orders["old-order"], order)
+        self.assertEqual(state.order_carts[10], [item])
+        self.assertEqual(state.thread_users, {101: 10})
+        self.assertEqual(state.last_update_id, 77)
+        self.assertEqual(persistence.next_order_number(), 13)
+        state.payment_orders["old-order"]["status"] = "paid"
+        persistence.save(state)
+
+        self.assertEqual(json.loads(checkout_file.read_text()), legacy)
+        restored = BotState()
+        persistence.load(restored)
+        self.assertEqual(restored.payment_orders["old-order"]["status"], "paid")
+        with closing(sqlite3.connect(persistence.database_path())) as db:
+            self.assertEqual(db.execute("SELECT currency, unit_price, quantity FROM order_items").fetchall(),
+                             [("CNY", "30", 1)])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
 
 class ForumTests(unittest.TestCase):
@@ -145,7 +172,7 @@ class ForumTests(unittest.TestCase):
         state = BotState()
         state.customer_profiles[7] = {"username": "buyer"}
         item = {"platform": "A&B", "currency": "CNY", "delivery": "air", "link": "https://e.test/?a=1&b=2", "quantity": "2", "size": "M<", "price": "12.50", "photo_message_id": "33"}
-        with patch("bot.forum.get_or_create_topic", return_value=70), patch("bot.forum.send_message", return_value={"message_id": 500}) as send, patch("bot.forum.request", return_value={"message_id": 501}) as request, patch("bot.forum.save_message_links") as save_links:
+        with patch("bot.forum.get_or_create_topic", return_value=70), patch("bot.forum.send_message", return_value={"message_id": 500}) as send, patch("bot.forum.request", return_value={"message_id": 501}) as request, patch("bot.forum.save") as save_links:
             self.assertEqual(forum.submit_order(state, 7, [item]), 70)
 
         text = send.call_args.args[1]
@@ -164,7 +191,7 @@ class ForumTests(unittest.TestCase):
         first = {"platform": "Poizon", "currency": "CNY", "delivery": "air", "link": "https://e.test", "quantity": "1", "size": "M", "price": "10", "photo_message_id": "33"}
         items = [first, dict(first, photo_message_id="34")]
         photo_results = [{"message_id": 501}, TimeoutError("Telegram unavailable"), {"message_id": 502}]
-        with patch("bot.forum.get_or_create_topic", return_value=70), patch("bot.forum.send_message", return_value={"message_id": 500}) as send, patch("bot.forum.request", side_effect=photo_results) as request, patch("bot.forum.save_message_links"):
+        with patch("bot.forum.get_or_create_topic", return_value=70), patch("bot.forum.send_message", return_value={"message_id": 500}) as send, patch("bot.forum.request", side_effect=photo_results) as request, patch("bot.forum.save"):
             with self.assertRaises(TimeoutError):
                 forum.submit_order(state, 7, items)
             self.assertEqual(forum.submit_order(state, 7, items), 70)
@@ -185,7 +212,7 @@ class ForumTests(unittest.TestCase):
 
     def test_relay_customer_and_manager_record_synchronized_links(self) -> None:
         state = BotState()
-        with patch("bot.forum.request", return_value={"message_id": 12}) as request, patch("bot.forum.save_message_links") as save:
+        with patch("bot.forum.request", return_value={"message_id": 12}) as request, patch("bot.forum.save") as save:
             forum.relay_customer({"chat": {"id": 7}, "message_id": 8}, 70, state)
             forum.relay_manager({"chat": {"id": -1}, "message_id": 9}, 7, state)
 
@@ -197,7 +224,7 @@ class ForumTests(unittest.TestCase):
     def test_delete_forum_message_deletes_customer_copy_and_command(self) -> None:
         state = BotState()
         state.message_links[50] = {"customer_chat_id": 7, "customer_message_id": 8}
-        with patch("bot.forum.request") as request, patch("bot.forum.save_message_links") as save:
+        with patch("bot.forum.request") as request, patch("bot.forum.save") as save:
             forum.delete_forum_message_and_copy(state, {"message_id": 51, "reply_to_message": {"message_id": 50}})
 
         self.assertEqual(state.message_links, {})

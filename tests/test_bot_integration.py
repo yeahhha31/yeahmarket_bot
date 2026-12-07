@@ -21,9 +21,6 @@ class BotIntegrationTests(unittest.TestCase):
             mock = patch.object(module, 'settings', self.settings)
             mock.start()
             self.addCleanup(mock.stop)
-        mock = patch.object(checkout, 'DATA_DIR', self.root)
-        mock.start()
-        self.addCleanup(mock.stop)
         self.calls = []
         self.serial = 100
         mock = patch('urllib.request.urlopen', side_effect=self.api)
@@ -231,3 +228,17 @@ class BotIntegrationTests(unittest.TestCase):
         self.send(checkout.RESUME)
         self.send('3')
         self.assertEqual(read_order_state(self.state.states[1], 'order_size')['quantity'], '3')
+
+    def test_tracking_numbers_are_saved_per_customer_across_restarts(self):
+        self.send(BUTTON_TRACKING)
+        self.send('RR123456789BY')
+        self.reload()
+        first_added = self.state.tracking_numbers[1]['RR123456789BY']
+        self.send(BUTTON_TRACKING)
+        self.send('RR123456789BY')
+        self.send(BUTTON_TRACKING)
+        self.send('001234567890')
+        self.reload()
+        self.assertEqual(self.state.tracking_numbers[1]['RR123456789BY'], first_added)
+        self.assertIn('001234567890', self.state.tracking_numbers[1])
+        self.assertEqual(len(self.state.tracking_numbers[1]), 2)
