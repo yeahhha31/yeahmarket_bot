@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from bot import checkout, handlers
 from bot.config import settings
-from bot.constants import BUTTON_CONFIRM_ORDER, BUTTON_ADD_PRODUCT
+from bot.constants import BUTTON_ADD_PRODUCT, BUTTON_CHECKOUT_CART, BUTTON_CONFIRM_ORDER
 from bot.state import BotState, make_order_state
 
 
@@ -110,8 +110,11 @@ class CheckoutTests(unittest.TestCase):
         checkout.load(restored)
         self.assertEqual(restored.order_carts[1], [self.item])
         handlers.handle_update({'message': self.customer(text=checkout.CART)}, self.state)
+        rows = self.send.call_args.kwargs['reply_markup']['keyboard']
+        self.assertIn([BUTTON_CHECKOUT_CART], rows)
+        self.assertNotIn([BUTTON_CONFIRM_ORDER], rows)
         with patch.object(handlers, 'submit_order'), patch.object(handlers, 'send_message'):
-            handlers.handle_update({'message': self.customer(text=BUTTON_CONFIRM_ORDER)}, self.state)
+            handlers.handle_update({'message': self.customer(text=BUTTON_CHECKOUT_CART)}, self.state)
         self.assertNotIn(1, self.state.order_carts)
         self.assertTrue(self.state.states[1].startswith('order_confirmed:'))
 

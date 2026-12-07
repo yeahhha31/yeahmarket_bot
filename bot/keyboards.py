@@ -47,4 +47,4 @@ KEYBOARD_BUTTONS = frozenset(
     )
     for row in keyboard["keyboard"]
     for button in row
-)
+) | {BUTTON_CHECKOUT_CART}

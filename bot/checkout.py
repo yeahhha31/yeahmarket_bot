@@ -7,6 +7,7 @@ from decimal import Decimal
 from html import escape
 
 from .config import DATA_DIR, log, settings
+from .constants import BUTTON_ADD_PRODUCT, BUTTON_CHECKOUT_CART
 from .keyboards import KEYBOARD_BUTTONS, main_keyboard
 from .pricing import cny_to_byn, round_money_up
 from .telegram_api import request, send_message
@@ -223,8 +224,11 @@ def handle_customer(message, state) -> bool:
         if items:
             for index, item in enumerate(items, 1):
                 send_message(customer, f"{index}. {escape(item['platform'])} · {escape(item['size'])} · {item['quantity']} шт.\n{escape(item['link'])}")
-            from .constants import BUTTON_CONFIRM_ORDER, BUTTON_ADD_PRODUCT
-            send_message(customer, 'Оформить корзину или добавить товар?', reply_markup={'keyboard': [[BUTTON_CONFIRM_ORDER], [BUTTON_ADD_PRODUCT]] + ([[RESUME]] if customer in state.order_drafts else []) + [[PROFILE]], 'resize_keyboard': True})
+            rows = [[BUTTON_CHECKOUT_CART], [BUTTON_ADD_PRODUCT]]
+            if customer in state.order_drafts:
+                rows.append([RESUME])
+            rows.append([PROFILE])
+            send_message(customer, 'Оформить корзину или добавить товар?', reply_markup={'keyboard': rows, 'resize_keyboard': True})
             state.states[customer] = 'cart_review'
         return True
     if text.startswith(PAY_PREFIX):

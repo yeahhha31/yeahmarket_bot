@@ -17,6 +17,7 @@ BUTTON_AUTO_DELIVERY = "🚚 Авто доставка"
 BUTTON_EDIT_ORDER = "📝 Изменить"
 BUTTON_ADD_PRODUCT = "➕ Добавить товар"
 BUTTON_CONFIRM_ORDER = "✅ Верно"
+BUTTON_CHECKOUT_CART = "✅ Оформить"
 BUTTON_USD = "💵 Доллары (USD)"
 BUTTON_EUR = "💶 Евро (EUR)"
 

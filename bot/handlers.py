@@ -142,12 +142,12 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
     text = text.strip()
     current = state.states.get(chat_id, "")
     if current == 'cart_review':
-        if text == BUTTON_CONFIRM_ORDER and state.order_carts.get(chat_id):
+        if text in {BUTTON_CHECKOUT_CART, BUTTON_CONFIRM_ORDER} and state.order_carts.get(chat_id):
             items = state.order_carts[chat_id]
             state.states[chat_id] = make_order_state('order_confirmation', items[-1])
             state.order_carts[chat_id] = items[:-1]
             checkout.save(state)
-            handle_text(chat_id, text, state)
+            handle_text(chat_id, BUTTON_CONFIRM_ORDER, state)
             return
         if text == BUTTON_ADD_PRODUCT:
             state.states[chat_id] = 'platform'
