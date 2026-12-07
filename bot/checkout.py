@@ -17,6 +17,7 @@ CART = '🛒 Корзина'
 HOME = '🏠 Главное меню'
 PAY_PREFIX = '💳 Оплатить заказ '
 CONFIRM_PREFIX = '✅ Подтвердить оплату '
+MANAGER_CONFIRM_PREFIX = 'paid:'
 TIMEOUT = 3 * 60 * 60
 RESUME = '▶️ Продолжить оформление'
 ORDER_STAGES = {'platform', 'custom_platform', 'currency', 'delivery', 'order_photo', 'order_link', 'order_quantity', 'order_size', 'order_price', 'order_confirmation'}
@@ -190,12 +191,68 @@ def confirm_payment(state, customer, order_id, thread_id) -> None:
             send_message(customer, f'✅ Менеджер подтвердил оплату заказа <b>{order_id}</b>.')
         except (OSError, RuntimeError):
             log.exception('Could not notify customer about confirmed payment')
-            response = f'Оплата заказа <b>{order_id}</b> подтверждена. Повторите команду, чтобы снова отправить уведомление клиенту.'
+            response = f'Оплата заказа <b>{order_id}</b> подтверждена. Для повторной отправки уведомления снова нажмите кнопку или используйте команду /оплачено.'
         else:
             order['payment_confirmation_notified'] = True
             save(state)
             response = f'✅ Оплата заказа <b>{order_id}</b> подтверждена. Клиент уведомлён.'
     send_message(settings.forum_chat_id, response, message_thread_id=thread_id)
+
+
+def is_payment_manager(sender) -> bool:
+    username = (sender.get('username') or '').lower().lstrip('@')
+    return bool(settings.manager_username and username == settings.manager_username.lower())
+
+
+def handle_payment_callback(callback, state) -> None:
+    data = callback.get('data') or ''
+    if not data.startswith(MANAGER_CONFIRM_PREFIX):
+        return
+
+    answer = {'callback_query_id': callback['id'], 'show_alert': True}
+    if not is_payment_manager(callback.get('from') or {}):
+        answer['text'] = 'Подтверждать оплату может только менеджер.'
+        request('answerCallbackQuery', answer)
+        return
+
+    order_id = data[len(MANAGER_CONFIRM_PREFIX):]
+    order = state.payment_orders.get(order_id)
+    message = callback.get('message') or {}
+    thread_id = message.get('message_thread_id')
+    customer = state.thread_users.get(thread_id)
+    if (
+        str((message.get('chat') or {}).get('id')) != settings.forum_chat_id
+        or customer is None
+        or state.forum_threads.get(customer) != thread_id
+        or not order
+        or order['customer'] != customer
+        or not order.get('receipt_message_id')
+        or order['receipt_message_id'] != message.get('message_id')
+        or order['status'] not in {'receipt_submitted', 'paid'}
+    ):
+        answer['text'] = 'Кнопка для этого чека недоступна.'
+        request('answerCallbackQuery', answer)
+        return
+
+    try:
+        if not order.get('payment_confirmation_notified'):
+            confirm_payment(state, customer, order_id, thread_id)
+    except (OSError, RuntimeError):
+        log.exception('Could not complete payment confirmation')
+    if order.get('payment_confirmation_notified'):
+        request('answerCallbackQuery', {**answer, 'show_alert': False, 'text': 'Оплата подтверждена.'})
+        try:
+            request('editMessageReplyMarkup', {
+                'chat_id': settings.forum_chat_id,
+                'message_id': message['message_id'],
+                'reply_markup': {'inline_keyboard': []},
+            })
+        except (OSError, RuntimeError) as exc:
+            if 'message is not modified' not in str(exc).lower():
+                log.warning('Could not remove confirmation button from receipt %s', message['message_id'])
+    else:
+        answer['text'] = 'Не удалось завершить действие. Попробуйте ещё раз.'
+        request('answerCallbackQuery', answer)
 
 
 def manager_payment_command(message, customer, state) -> bool:
@@ -206,9 +263,7 @@ def manager_payment_command(message, customer, state) -> bool:
     command = parts[0].split('@', 1)[0].lower()
     if command not in {'/реквизиты', '/requisites', '/оплачено'}:
         return False
-    sender = message.get('from') or {}
-    username = sender.get('username', '').lower().lstrip('@')
-    if not settings.manager_username or username != settings.manager_username.lower():
+    if not is_payment_manager(message.get('from') or {}):
         return True
     arguments = parts[1] if len(parts) == 2 else ''
     thread_id = message['message_thread_id']
@@ -227,6 +282,7 @@ def manager_payment_command(message, customer, state) -> bool:
     order.pop('receipt', None)
     order.pop('expiry_notified', None)
     order.pop('receipt_forwarded', None)
+    order.pop('receipt_message_id', None)
     save(state)
     send_message(customer, 'Нажмите кнопку оплаты нужного заказа.', reply_markup=keyboard(state, customer))
     return True
@@ -287,15 +343,20 @@ def handle_customer(message, state) -> bool:
         receipt = order['receipt']
         if not order.get('receipt_forwarded'):
             method = 'sendPhoto' if receipt['type'] == 'photo' else 'sendDocument'
-            request(method, {
+            sent_receipt = request(method, {
                 'chat_id': settings.forum_chat_id,
                 'message_thread_id': thread_id,
                 receipt['type']: receipt['file_id'],
                 'caption': (
                     f"Чек по заказу {order_id}. К оплате: {amount_text(order['items'])}.\n"
-                    f"После проверки чека отправьте /оплачено {order_id}"
+                    "Проверьте чек перед подтверждением оплаты."
                 ),
+                'reply_markup': {'inline_keyboard': [[{
+                    'text': '✅ Оплата подтверждена',
+                    'callback_data': MANAGER_CONFIRM_PREFIX + order_id,
+                }]]},
             })
+            order['receipt_message_id'] = sent_receipt['message_id']
             order['receipt_forwarded'] = True
             save(state)
         order['status'] = 'receipt_submitted'

@@ -101,11 +101,33 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(len(receipt_calls), 1)
         self.assertEqual(receipt_calls[0]['message_thread_id'], thread)
         self.assertIn('218 BYN', receipt_calls[0]['caption'])
-        self.assertIn(f'/оплачено {order_id}', receipt_calls[0]['caption'])
-        approval = {'chat': {'id': -1001}, 'from': {'username': 'manager'}, 'message_thread_id': thread, 'message_id': 501, 'text': f'/оплачено {order_id}'}
-        handlers.handle_update({'message': approval}, self.state)
+        button = receipt_calls[0]['reply_markup']['inline_keyboard'][0][0]
+        self.assertEqual(button, {'text': '✅ Оплата подтверждена', 'callback_data': f'paid:{order_id}'})
+        callback = {
+            'id': 'approve',
+            'from': {'username': 'manager'},
+            'data': button['callback_data'],
+            'message': {
+                'chat': {'id': -1001},
+                'message_thread_id': thread,
+                'message_id': self.state.payment_orders[order_id]['receipt_message_id'],
+            },
+        }
+        handlers.handle_update({'callback_query': {**callback, 'from': {'username': 'buyer'}}}, self.state)
+        self.assertIn('только менеджер', self.calls[-1][1]['text'])
+        for wrong_message in ({'message_id': 42}, {'message_thread_id': 42}, {'chat': {'id': 42}}):
+            handlers.handle_update({'callback_query': {**callback, 'message': {**callback['message'], **wrong_message}}}, self.state)
+            self.assertIn('недоступна', self.calls[-1][1]['text'])
+        self.assertEqual(self.state.payment_orders[order_id]['status'], 'receipt_submitted')
         self.reload()
-        handlers.handle_update({'message': approval}, self.state)
+        handlers.handle_update({'callback_query': callback}, self.state)
+        self.assertEqual(self.calls[-2], ('answerCallbackQuery', {
+            'callback_query_id': 'approve', 'show_alert': False, 'text': 'Оплата подтверждена.',
+        }))
+        self.assertEqual(self.calls[-1][0], 'editMessageReplyMarkup')
+        self.assertEqual(self.calls[-1][1]['reply_markup'], {'inline_keyboard': []})
+        self.reload()
+        handlers.handle_update({'callback_query': {**callback, 'id': 'repeat'}}, self.state)
         self.assertEqual(self.state.payment_orders[order_id]['status'], 'paid')
         notices = [payload for method, payload in self.calls if method == 'sendMessage' and payload['chat_id'] == 1 and 'Менеджер подтвердил оплату' in payload['text']]
         self.assertEqual(len(notices), 1)
@@ -119,7 +141,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(self.state.forum_threads[1], thread)
         self.assertEqual(sum(method == 'createForumTopic' for method, payload in self.calls), 1)
         for method, payload in self.calls:
-            if str(payload['chat_id']) == '-1001' and method not in {'createForumTopic'}:
+            if str(payload.get('chat_id')) == '-1001' and method not in {'createForumTopic', 'editMessageReplyMarkup'}:
                 self.assertEqual(payload.get('message_thread_id'), thread)
 
     def test_profile_during_quantity_resumes_after_restart_and_keeps_delivery(self):

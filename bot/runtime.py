@@ -26,7 +26,7 @@ def run() -> None:
                 request("setMyCommands", {"commands": [{"command": "start", "description": "Открыть меню"}, {"command": "cancel", "description": "Отменить действие"}]})
                 commands_configured = True
             notify_expired(state)
-            updates = request("getUpdates", {"offset": offset, "timeout": 25, "allowed_updates": ["message"]})
+            updates = request("getUpdates", {"offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]})
             for update in updates:
                 offset = update["update_id"] + 1
                 try:

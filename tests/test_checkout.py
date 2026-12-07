@@ -97,7 +97,7 @@ class CheckoutTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
         self.assertEqual(self.order['status'], 'awaiting_receipt')
-        with patch.object(checkout, 'request'):
+        with patch.object(checkout, 'request', return_value={'message_id': 25}):
             checkout.handle_customer(self.customer(text=checkout.CONFIRM_PREFIX + self.order_id), self.state)
         self.assertEqual(self.order['status'], 'receipt_submitted')
 

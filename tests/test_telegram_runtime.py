@@ -95,8 +95,8 @@ class RuntimeTests(unittest.TestCase):
         load.assert_called_once()
         handle.assert_called_once()
         self.assertEqual(request.call_args_list[0].args[0], "setMyCommands")
-        self.assertEqual(request.call_args_list[1].args, ("getUpdates", {"offset": 0, "timeout": 25, "allowed_updates": ["message"]}))
-        self.assertEqual(request.call_args_list[2].args, ("getUpdates", {"offset": 5, "timeout": 25, "allowed_updates": ["message"]}))
+        self.assertEqual(request.call_args_list[1].args, ("getUpdates", {"offset": 0, "timeout": 25, "allowed_updates": ["message", "callback_query"]}))
+        self.assertEqual(request.call_args_list[2].args, ("getUpdates", {"offset": 5, "timeout": 25, "allowed_updates": ["message", "callback_query"]}))
 
     def test_run_resumes_saved_update_offset_and_checkpoints_processed_update(self) -> None:
         update = {'update_id': 45, 'message': {'chat': {'id': 1}, 'text': '/start'}}

@@ -414,6 +414,9 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
 
 
 def _handle_update(update: dict[str, Any], state: BotState) -> None:
+    if callback := update.get("callback_query"):
+        checkout.handle_payment_callback(callback, state)
+        return
     message = update.get("message")
     if not message or not message.get("chat"): return
     chat_id = message["chat"]["id"]; sender = message.get("from") or {}
