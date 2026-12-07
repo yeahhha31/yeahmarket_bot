@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from decimal import Decimal
 from html import escape
 from typing import Any
 
 from .config import log, settings
 from .persistence import next_order_number, save, save_message_links
-from .pricing import cny_to_byn, round_cny_up, round_money_up
+from .pricing import line_amounts, order_amounts
 from .state import BotState
 from .telegram_api import request, send_message
 
@@ -73,12 +72,9 @@ def _link_message(state: BotState, forum_message_id: int, customer_chat_id: int,
 def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> int:
     order_id = next((key for key, order in state.payment_orders.items() if order['customer'] == chat_id and order['status'] == 'sending' and order['items'] == items), '')
     lines = ["📩 <b>Новая заявка</b>", "", f"Клиент: <b>{client_label(state, chat_id)}</b>", ""]
-    totals: dict[str, Decimal] = {}
     for number, data in enumerate(items, 1):
-        price = Decimal(data["price"])
-        total = price * int(data["quantity"])
-        totals[data["currency"]] = totals.get(data["currency"], Decimal("0")) + total
-        displayed_total = round_cny_up(total) if data["currency"] == "CNY" else round_money_up(total)
+        currency = data["currency"]
+        amounts = line_amounts(data)
         link = escape(data["link"], quote=True)
         lines.extend([
             f"<b>Товар {number}</b>",
@@ -88,19 +84,13 @@ def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> 
             f"Ссылка: <a href=\"{link}\">{link}</a>",
             f"Количество: <b>{data['quantity']}</b>",
             f"Размер: <b>{escape(data['size'])}</b>",
-            f"Стоимость: <b>{displayed_total} {escape(data['currency'])}</b>",
+            f"Стоимость: <b>{amounts[currency]} {escape(currency)}</b>",
         ])
-        if data["currency"] == "CNY":
-            rubles = cny_to_byn(total)
-            lines.append(f"Стоимость в белорусских рублях: <b>{rubles} BYN</b>")
+        if currency == "CNY":
+            lines.append(f"Стоимость в белорусских рублях: <b>{amounts['BYN']} BYN</b>")
         lines.append("")
     lines.append("<b>Общая стоимость заказа:</b>")
-    for currency, total in totals.items():
-        displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
-        lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
-        if currency == "CNY":
-            rubles = cny_to_byn(total)
-            lines.append(f"<b>{rubles} BYN</b>")
+    lines.extend(f"<b>{amount} {escape(currency)}</b>" for currency, amount in order_amounts(items).items())
     if order_id:
         lines.extend([f"Номер заказа: {order_id}", f"Для отправки реквизитов: /реквизиты {order_id} текст_реквизитов"])
     text = "\n".join(lines).rstrip()

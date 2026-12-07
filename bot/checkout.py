@@ -9,7 +9,7 @@ from html import escape
 from .config import DATA_DIR, log, settings
 from .constants import BUTTON_ADD_PRODUCT, BUTTON_CHECKOUT_CART
 from .keyboards import KEYBOARD_BUTTONS, main_keyboard
-from .pricing import cny_to_byn, round_money_up
+from .pricing import cny_to_byn, order_amounts, round_money_up
 from .telegram_api import request, send_message
 
 PROFILE = '👤 Мой профиль'
@@ -99,6 +99,17 @@ def load(state) -> None:
 
 
 def amount_text(items) -> str:
+    return ', '.join(f'{amount} {escape(currency)}' for currency, amount in order_amounts(items, payable_only=True).items())
+
+
+def payment_amount_text(order) -> str:
+    if 'payment_amount' in order:
+        return order['payment_amount']
+    if 'deadline' not in order:
+        return amount_text(order['items'])
+
+    # Older orders with issued payment instructions retain the amount already quoted.
+    items = order['items']
     totals = {}
     for item in items:
         currency = item['currency']
@@ -167,7 +178,7 @@ def show_profile(state, customer):
     for order_id, order in state.payment_orders.items():
         if order['customer'] == customer:
             amount_label = 'Сумма заказа' if order['status'] == 'paid' else 'К оплате'
-            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\n{amount_label}: <b>{amount_text(order['items'])}</b>")
+            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\n{amount_label}: <b>{payment_amount_text(order)}</b>")
     if len(lines) == 1:
         lines.append('У вас пока нет оформленных заказов.')
     # Separate messages keep the profile within Telegram message length limits.
@@ -280,7 +291,9 @@ def manager_payment_command(message, customer, state) -> bool:
     if not order or order['customer'] != customer or order['status'] not in {'awaiting_details', 'awaiting_receipt', 'expired'} or not details.strip():
         send_message(settings.forum_chat_id, 'Отправьте /реквизиты номер_заказа текст_реквизитов для ожидающего оплату заказа.', message_thread_id=thread_id)
         return True
-    send_message(customer, f"💳 Заказ <b>{order_id}</b>\nК оплате: <b>{amount_text(order['items'])}</b>\n\nРеквизиты менеджера:\n{escape(details)}\n\nОтправьте чек и подтвердите оплату в течение 3 часов.")
+    payment_amount = payment_amount_text(order)
+    send_message(customer, f"💳 Заказ <b>{order_id}</b>\nК оплате: <b>{payment_amount}</b>\n\nРеквизиты менеджера:\n{escape(details)}\n\nОтправьте чек и подтвердите оплату в течение 3 часов.")
+    order['payment_amount'] = payment_amount
     order['status'] = 'awaiting_receipt'
     order['deadline'] = time.time() + TIMEOUT
     order.pop('receipt', None)
@@ -334,7 +347,7 @@ def handle_customer(message, state) -> bool:
         if order and order['customer'] == customer and order['status'] == 'awaiting_details':
             send_message(
                 customer,
-                f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\n"
+                f"К оплате за заказ <b>{order_id}</b>: <b>{payment_amount_text(order)}</b>.\n"
                 "Менеджер ещё не отправил реквизиты. Когда они поступят, вы сможете прикрепить чек.",
                 reply_markup=order_payment_keyboard(order_id),
             )
@@ -343,7 +356,7 @@ def handle_customer(message, state) -> bool:
             send_message(customer, 'Оплата этого заказа сейчас недоступна.', reply_markup=keyboard(state, customer))
             return True
         state.states[customer] = 'payment:' + order_id
-        send_message(customer, f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\nПришлите фото или файл с чеком.", reply_markup={'keyboard': ([[CONFIRM_PREFIX + order_id]] if order.get('receipt') else []) + [[PROFILE]], 'resize_keyboard': True})
+        send_message(customer, f"К оплате за заказ <b>{order_id}</b>: <b>{payment_amount_text(order)}</b>.\nПришлите фото или файл с чеком.", reply_markup={'keyboard': ([[CONFIRM_PREFIX + order_id]] if order.get('receipt') else []) + [[PROFILE]], 'resize_keyboard': True})
         return True
     if text.startswith(CONFIRM_PREFIX):
         order_id = text[len(CONFIRM_PREFIX):]
@@ -360,7 +373,7 @@ def handle_customer(message, state) -> bool:
                 'message_thread_id': thread_id,
                 receipt['type']: receipt['file_id'],
                 'caption': (
-                    f"Чек по заказу {order_id}. К оплате: {amount_text(order['items'])}.\n"
+                    f"Чек по заказу {order_id}. К оплате: {payment_amount_text(order)}.\n"
                     "Проверьте чек перед подтверждением оплаты."
                 ),
                 'reply_markup': {'inline_keyboard': [[{

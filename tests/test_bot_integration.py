@@ -60,15 +60,15 @@ class BotIntegrationTests(unittest.TestCase):
         self.state = BotState()
         persistence.load(self.state)
 
-    def item(self, platform='Poizon', delivery=True):
+    def item(self, platform='Poizon', delivery=True, quantity='2', price='100'):
         self.send(platform)
         if delivery:
             self.send(BUTTON_AUTO_DELIVERY)
         self.send(photo=[{'file_id': 'product'}])
         self.send('https://example.com/product')
-        self.send('2')
+        self.send(quantity)
         self.send('M')
-        self.send('100')
+        self.send(price)
 
     def test_order_cart_profile_requisites_receipt_and_support_share_one_topic(self):
         self.send(BUTTON_QUESTION)
@@ -76,16 +76,20 @@ class BotIntegrationTests(unittest.TestCase):
         thread = self.state.forum_threads[1]
         self.send(BUTTON_END_SUPPORT)
         self.send(BUTTON_ORDER)
-        self.item()
+        self.item(quantity='1')
         self.send(checkout.PROFILE)
         self.send(checkout.CART)
         self.send(BUTTON_ADD_PRODUCT)
-        self.item('Taobao', delivery=False)
+        self.item('Taobao', delivery=False, quantity='1', price='30')
         self.send(checkout.PROFILE)
         self.reload()
         self.assertEqual(len(self.state.order_carts[1]), 2)
         self.send(checkout.CART)
-        self.send(BUTTON_CONFIRM_ORDER)
+        self.assertIn('72 BYN', self.calls[-4][1]['text'])
+        self.send(BUTTON_CHECKOUT_CART)
+        self.assertIn('72 BYN', self.calls[-1][1]['text'])
+        manager_summary = next(payload['text'] for method, payload in self.calls if method == 'sendMessage' and 'Новая заявка' in payload['text'])
+        self.assertIn('<b>72 BYN</b>', manager_summary)
         order_id, order = next(iter(self.state.payment_orders.items()))
         self.assertEqual(order['status'], 'awaiting_details')
         self.assertEqual(len(order['items']), 2)
@@ -94,7 +98,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][1]['reply_markup']['keyboard'], after_order)
         self.reload()
         self.send(payment_button)
-        self.assertIn('218 BYN', self.calls[-1][1]['text'])
+        self.assertIn('72 BYN', self.calls[-1][1]['text'])
         self.assertIn('Менеджер ещё не отправил реквизиты', self.calls[-1][1]['text'])
         self.assertEqual(self.calls[-1][1]['reply_markup']['keyboard'], after_order)
         self.send(checkout.HOME)
@@ -110,7 +114,7 @@ class BotIntegrationTests(unittest.TestCase):
         receipt_calls = [payload for method, payload in self.calls if method == 'sendDocument']
         self.assertEqual(len(receipt_calls), 1)
         self.assertEqual(receipt_calls[0]['message_thread_id'], thread)
-        self.assertIn('218 BYN', receipt_calls[0]['caption'])
+        self.assertIn('72 BYN', receipt_calls[0]['caption'])
         button = receipt_calls[0]['reply_markup']['inline_keyboard'][0][0]
         self.assertEqual(button, {'text': '✅ Оплата подтверждена', 'callback_data': f'paid:{order_id}'})
         callback = {

@@ -12,7 +12,7 @@ from .config import log, settings
 from .constants import *
 from .forum import sync_topic_title, client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
 from .persistence import save_support_sessions
-from .pricing import cny_to_byn, round_cny_up, round_money_up
+from .pricing import cny_to_byn, line_amounts, order_amounts, round_money_up
 from .keyboards import *
 from .state import BotState, make_order_state, read_order_state
 from .telegram_api import request, send_local_photo, send_message
@@ -26,17 +26,18 @@ def welcome(chat_id: int) -> None:
 def order_summary_text(items: list[dict[str, str]]) -> str:
     lines = ["<b>Проверьте данные заявки:</b>", ""]
     for number, data in enumerate(items, 1):
+        currency = data["currency"]
+        amounts = line_amounts(data)
         link = escape(data["link"], quote=True)
         lines.extend([
             f"<b>Товар {number}</b>",
             f"Ссылка: <a href=\"{link}\">{link}</a>",
             f"Количество: {data['quantity']}",
             f"Размер: {escape(data['size'])}",
-            f"Стоимость в {escape(data['currency'])}: {round_cny_up(Decimal(data['price'])) if data['currency'] == 'CNY' else data['price']}",
+            f"Стоимость в {escape(currency)}: {amounts[currency]}",
         ])
-        if data["currency"] == "CNY":
-            rubles = cny_to_byn(Decimal(data["price"]) * Decimal(data["quantity"]))
-            lines.append(f"Стоимость в белорусских рублях: {rubles} BYN")
+        if currency == "CNY":
+            lines.append(f"Стоимость в белорусских рублях: {amounts['BYN']} BYN")
         lines.append("")
     if items:
         lines.append(order_total_text(items))
@@ -44,27 +45,8 @@ def order_summary_text(items: list[dict[str, str]]) -> str:
 
 
 def order_total_text(items: list[dict[str, str]]) -> str:
-    totals: dict[str, Decimal] = {}
-    for data in items:
-        currency = data["currency"]
-        totals[currency] = totals.get(currency, Decimal("0")) + Decimal(data["price"]) * int(data["quantity"])
-
     lines = ["💳 <b>Общая стоимость заказа:</b>"]
-    if len(totals) == 1:
-        currency, total = next(iter(totals.items()))
-        displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
-        lines.append(f"<b>{displayed_total} {escape(currency)}</b>")
-        if currency == "CNY":
-            rubles = cny_to_byn(total)
-            lines.append(f"<b>{rubles} BYN</b>")
-    else:
-        lines.append("Товары в разных валютах:")
-        for currency, total in totals.items():
-            displayed_total = round_cny_up(total) if currency == "CNY" else round_money_up(total)
-            lines.append(f"• <b>{displayed_total} {escape(currency)}</b>")
-            if currency == "CNY":
-                rubles = cny_to_byn(total)
-                lines.append(f"  └ {rubles} BYN")
+    lines.extend(f"<b>{amount} {escape(currency)}</b>" for currency, amount in order_amounts(items).items())
     return "\n".join(lines)
 
 

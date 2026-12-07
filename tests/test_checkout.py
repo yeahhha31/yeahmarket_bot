@@ -182,3 +182,20 @@ class CheckoutTests(unittest.TestCase):
         checkout.load(restored)
         checkout.manager_payment_command(message, 1, restored)
         self.assertTrue(restored.payment_orders[self.order_id]['payment_confirmation_notified'])
+
+    def test_existing_payment_instructions_keep_previously_quoted_amount(self):
+        items = [dict(self.item, quantity='1', price='100'), dict(self.item, quantity='1', price='30')]
+        self.order.update(items=items, status='awaiting_receipt', deadline=checkout.time.time() + 3600)
+        self.assertEqual(checkout.amount_text(items), '72 BYN')
+        checkout.manager_payment_command(self.details(), 1, self.state)
+        self.assertEqual(self.order['payment_amount'], '71 BYN')
+        self.assertIn('71 BYN', self.send.call_args_list[-2].args[1])
+
+    def test_payable_total_adds_each_displayed_amount_in_its_currency(self):
+        items = [
+            dict(self.item, quantity='1', price='3.7', currency='USD'),
+            dict(self.item, quantity='1', price='3.8', currency='USD'),
+            dict(self.item, quantity='1', price='30'),
+            dict(self.item, quantity='1', price='2', currency='BYN'),
+        ]
+        self.assertEqual(checkout.amount_text(items), '8 USD, 19 BYN')
