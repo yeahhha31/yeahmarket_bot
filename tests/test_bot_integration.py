@@ -89,6 +89,16 @@ class BotIntegrationTests(unittest.TestCase):
         order_id, order = next(iter(self.state.payment_orders.items()))
         self.assertEqual(order['status'], 'awaiting_details')
         self.assertEqual(len(order['items']), 2)
+        payment_button = checkout.PAY_PREFIX + order_id
+        after_order = [[payment_button], [checkout.HOME]]
+        self.assertEqual(self.calls[-1][1]['reply_markup']['keyboard'], after_order)
+        self.reload()
+        self.send(payment_button)
+        self.assertIn('218 BYN', self.calls[-1][1]['text'])
+        self.assertIn('Менеджер ещё не отправил реквизиты', self.calls[-1][1]['text'])
+        self.assertEqual(self.calls[-1][1]['reply_markup']['keyboard'], after_order)
+        self.send(checkout.HOME)
+        self.assertEqual(self.calls[-1][1]['reply_markup'], handlers.main_keyboard())
         self.assertNotIn([checkout.PAY_PREFIX + order_id], checkout.keyboard(self.state, 1)['keyboard'])
         handlers.handle_update({'message': {'chat': {'id': -1001}, 'from': {'username': 'manager'}, 'message_thread_id': thread, 'message_id': 500, 'text': f'/реквизиты {order_id} Банк 1234'}}, self.state)
         self.send(checkout.PAY_PREFIX + order_id)

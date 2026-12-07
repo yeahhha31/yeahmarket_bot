@@ -122,6 +122,10 @@ def register_order(state, customer, items) -> str:
     return order_id
 
 
+def order_payment_keyboard(order_id: str) -> dict:
+    return {'keyboard': [[PAY_PREFIX + order_id], [HOME]], 'resize_keyboard': True, 'is_persistent': True}
+
+
 def keyboard(state, customer):
     rows = [[CART]]
     if customer in state.order_drafts:
@@ -327,6 +331,14 @@ def handle_customer(message, state) -> bool:
     if text.startswith(PAY_PREFIX):
         order_id = text[len(PAY_PREFIX):]
         order = state.payment_orders.get(order_id)
+        if order and order['customer'] == customer and order['status'] == 'awaiting_details':
+            send_message(
+                customer,
+                f"К оплате за заказ <b>{order_id}</b>: <b>{amount_text(order['items'])}</b>.\n"
+                "Менеджер ещё не отправил реквизиты. Когда они поступят, вы сможете прикрепить чек.",
+                reply_markup=order_payment_keyboard(order_id),
+            )
+            return True
         if not order or order['customer'] != customer or order['status'] != 'awaiting_receipt':
             send_message(customer, 'Оплата этого заказа сейчас недоступна.', reply_markup=keyboard(state, customer))
             return True

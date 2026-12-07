@@ -172,6 +172,10 @@ class HandlerTests(unittest.TestCase):
         submit.assert_called_once()
         self.assertTrue(self.state.states[1].startswith("order_confirmed:"))
         self.assertIn("Общая стоимость", self.last_text())
+        order_id = next(iter(self.state.payment_orders))
+        self.assertEqual(self.messages[-1][1]["reply_markup"]["keyboard"], [
+            [handlers.checkout.PAY_PREFIX + order_id], [handlers.checkout.HOME],
+        ])
 
     def test_order_retry_preserves_cart_until_submission_succeeds(self) -> None:
         first = {"currency": "USD", "price": "10", "quantity": "1"}

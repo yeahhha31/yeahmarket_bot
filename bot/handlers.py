@@ -358,7 +358,11 @@ def handle_text(chat_id: int, text: str, state: BotState) -> None:
             state.order_carts.pop(chat_id, None)
             state.states[chat_id] = make_order_state("order_confirmed", data)
             checkout.save(state)
-            send_message(chat_id, f"✅ Заявка отправлена менеджеру.\n\n{order_total_text(items)}", reply_markup=main_keyboard())
+            send_message(
+                chat_id,
+                f"✅ Заявка отправлена менеджеру.\n\n{order_total_text(items)}",
+                reply_markup=checkout.order_payment_keyboard(order_id),
+            )
             return
         send_message(chat_id, "Выберите «📝 Изменить» или «✅ Верно».", reply_markup=confirmation_keyboard()); return
 
