@@ -38,6 +38,8 @@ def order_summary_text(items: list[dict[str, str]]) -> str:
             rubles = cny_to_byn(Decimal(data["price"]) * Decimal(data["quantity"]))
             lines.append(f"Стоимость в белорусских рублях: {rubles} BYN")
         lines.append("")
+    if items:
+        lines.append(order_total_text(items))
     return "\n".join(lines).rstrip()
 
 

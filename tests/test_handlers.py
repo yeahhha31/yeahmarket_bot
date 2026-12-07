@@ -243,6 +243,10 @@ class HandlerTests(unittest.TestCase):
 
         self.assertIn("11 BYN", handlers.order_summary_text([cny]))
         total = handlers.order_total_text([cny, usd])
+        self.assertTrue(handlers.order_summary_text([cny, usd]).endswith(total))
+
+        two_prices = [dict(cny, price="100", quantity="1"), dict(cny, price="30", quantity="1")]
+        self.assertTrue(handlers.order_summary_text(two_prices).endswith("<b>130 CNY</b>\n<b>71 BYN</b>"))
         self.assertIn("20.0 CNY", total)
         self.assertIn("8 USD", total)
         self.assertIn("11 BYN", total)
