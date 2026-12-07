@@ -115,7 +115,10 @@ def show_profile(state, customer):
     for order_id, order in state.payment_orders.items():
         if order['customer'] == customer:
             amount_label = 'Сумма заказа' if order['status'] == 'paid' else 'К оплате'
-            lines.append(f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\n{amount_label}: <b>{payment_amount_text(order)}</b>")
+            line = f"Заказ <b>{order_id}</b> — {statuses[order['status']]}\n{amount_label}: <b>{payment_amount_text(order)}</b>"
+            if tracking := order.get('tracking_number'):
+                line += f"\nТрек-номер: <code>{escape(tracking)}</code>"
+            lines.append(line)
     if len(lines) == 1:
         lines.append('У вас пока нет оформленных заказов.')
     # Separate messages keep the profile within Telegram message length limits.

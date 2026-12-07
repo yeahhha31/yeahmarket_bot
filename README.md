@@ -60,3 +60,5 @@ python -m unittest discover -s tests -v
 ```bash
 docker compose exec -T bot python -c "import sqlite3; db=sqlite3.connect('file:/app/data/bot.sqlite3?mode=ro', uri=True); print(db.execute('SELECT status, COUNT(*) FROM orders GROUP BY status').fetchall())"
 ```
+
+Для нового заказа в теме клиента нажмите «📦 Добавить трек-номер» под заявкой и ответьте на сообщение бота одним номером. Клиент увидит номер рядом с заказом в «Моём профиле». Чтобы исправить номер, нажмите кнопку ещё раз и отправьте новый.

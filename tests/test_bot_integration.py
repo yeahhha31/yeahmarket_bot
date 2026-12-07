@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from bot import checkout, config, forum, handlers, persistence, telegram_api
+from bot import checkout, config, forum, handlers, persistence, telegram_api, tracking
 from bot.constants import *
 from bot.state import BotState, read_order_state
 
@@ -17,7 +17,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.settings = replace(config.settings, token='test-token', manager_username='manager', forum_chat_id='-1001', forum_threads=self.root/'threads.json', message_links=self.root/'links.json', order_counter=self.root/'counter.txt', support_sessions=self.root/'support.json', example_product_image=self.root/'example.png')
-        for module in (handlers, forum, persistence, checkout, telegram_api):
+        for module in (handlers, forum, persistence, checkout, telegram_api, tracking):
             mock = patch.object(module, 'settings', self.settings)
             mock.start()
             self.addCleanup(mock.stop)
@@ -242,3 +242,44 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(self.state.tracking_numbers[1]['RR123456789BY'], first_added)
         self.assertIn('001234567890', self.state.tracking_numbers[1])
         self.assertEqual(len(self.state.tracking_numbers[1]), 2)
+
+    def test_manager_tracking_button_updates_only_the_selected_order(self):
+        self.send(BUTTON_ORDER)
+        self.item()
+        self.send(BUTTON_CONFIRM_ORDER)
+        order_id, order = next(iter(self.state.payment_orders.items()))
+        thread = self.state.forum_threads[1]
+        other_order = checkout.register_order(self.state, 1, order['items'])
+        self.state.payment_orders[other_order]['status'] = 'awaiting_details'
+        summary = next(payload for method, payload in self.calls if method == 'sendMessage' and 'Новая заявка' in payload['text'])
+        self.assertEqual(summary['reply_markup']['inline_keyboard'][0][0]['text'], '📦 Добавить трек-номер')
+        callback = {
+            'id': 'tracking',
+            'data': summary['reply_markup']['inline_keyboard'][0][0]['callback_data'],
+            'message': {'chat': {'id': -1001}, 'message_thread_id': thread},
+            'from': {'username': 'manager'},
+        }
+
+        handlers.handle_update({'callback_query': {**callback, 'from': {'username': 'buyer'}}}, self.state)
+        self.assertIn('только менеджер', self.calls[-1][1]['text'])
+        handlers.handle_update({'callback_query': callback}, self.state)
+        prompt_id = self.state.payment_orders[order_id]['tracking_prompt_id']
+        self.assertTrue(self.calls[-2][1]['reply_markup']['force_reply'])
+        self.reload()
+
+        reply = {
+            'chat': {'id': -1001}, 'message_thread_id': thread,
+            'reply_to_message': {'message_id': prompt_id, 'from': {'is_bot': True},
+                                 'text': f'Ответьте на это сообщение трек-номером для заказа {order_id}.'},
+            'from': {'username': 'manager'}, 'message_id': 800,
+        }
+        handlers.handle_update({'message': {**reply, 'text': 'two values'}}, self.state)
+        self.assertIn('без пробелов', self.calls[-1][1]['text'])
+        handlers.handle_update({'message': {**reply, 'text': '001234567890'}}, self.state)
+        self.reload()
+        self.assertEqual(self.state.payment_orders[order_id]['tracking_number'], '001234567890')
+        self.assertNotIn('tracking_number', self.state.payment_orders[other_order])
+        self.send(checkout.PROFILE)
+        profile = next(payload['text'] for method, payload in reversed(self.calls)
+                       if method == 'sendMessage' and payload['chat_id'] == 1 and f'Заказ <b>{order_id}</b>' in payload['text'])
+        self.assertIn('Трек-номер: <code>001234567890</code>', profile)

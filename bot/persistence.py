@@ -73,16 +73,19 @@ def _database():
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in {0, 1, 2}:
+            raise RuntimeError(f"Unsupported bot database schema version: {version}")
+        if version == 0:
+            for statement in SCHEMA:
+                db.execute(statement)
+        if version < 2:
+            db.execute("ALTER TABLE orders ADD COLUMN tracking_number TEXT")
+            db.execute("PRAGMA user_version = 2")
         if version == 0:
             legacy = BotState()
             counter = load_legacy(legacy, settings)
-            for statement in SCHEMA:
-                db.execute(statement)
             _save_state(db, legacy)
             db.execute("INSERT INTO metadata VALUES ('topic_counter', ?)", (counter,))
-            db.execute("PRAGMA user_version = 1")
-        elif version != 1:
-            raise RuntimeError(f"Unsupported bot database schema version: {version}")
         yield db
 
 
@@ -119,11 +122,15 @@ def _save_state(db: sqlite3.Connection, state: BotState) -> None:
            OR customers.support_open != excluded.support_open
            OR customers.session_json != excluded.session_json""", customer_rows)
     for order_id, order in state.payment_orders.items():
-        payment = {key: value for key, value in order.items() if key not in {"customer", "status", "created_at", "items"}}
-        db.execute("""INSERT INTO orders VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(order_id) DO UPDATE SET status = excluded.status, payment_json = excluded.payment_json
-            WHERE orders.status != excluded.status OR orders.payment_json != excluded.payment_json""",
-            (order_id, order["customer"], order["status"], order.get("created_at"), _json(payment)))
+        payment = {key: value for key, value in order.items()
+                   if key not in {"customer", "status", "created_at", "items", "tracking_number"}}
+        db.execute("""INSERT INTO orders (order_id, customer_chat_id, status, created_at, payment_json, tracking_number)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(order_id) DO UPDATE SET status = excluded.status, payment_json = excluded.payment_json,
+                tracking_number = excluded.tracking_number
+            WHERE orders.status != excluded.status OR orders.payment_json != excluded.payment_json
+                OR orders.tracking_number IS NOT excluded.tracking_number""",
+            (order_id, order["customer"], order["status"], order.get("created_at"), _json(payment), order.get("tracking_number")))
         db.executemany("""INSERT INTO order_items (order_id, position, item_json) VALUES (?, ?, ?)
             ON CONFLICT(order_id, position) DO UPDATE SET item_json = excluded.item_json
             WHERE order_items.item_json != excluded.item_json""",
@@ -165,10 +172,13 @@ def load(state: BotState) -> None:
                     if field == "order_submission_messages":
                         value = {int(position): message_id for position, message_id in value.items()}
                     getattr(state, field)[chat_id] = value
-        for order_id, customer, status, created_at, payment in db.execute("SELECT * FROM orders ORDER BY rowid"):
-            state.payment_orders[order_id] = {
-                **json.loads(payment), "customer": customer, "status": status, "created_at": created_at, "items": [],
-            }
+        for order_id, customer, status, created_at, payment, tracking in db.execute(
+            "SELECT order_id, customer_chat_id, status, created_at, payment_json, tracking_number FROM orders ORDER BY rowid"
+        ):
+            order = {**json.loads(payment), "customer": customer, "status": status, "created_at": created_at, "items": []}
+            if tracking is not None:
+                order["tracking_number"] = tracking
+            state.payment_orders[order_id] = order
         for order_id, item in db.execute("SELECT order_id, item_json FROM order_items ORDER BY order_id, position"):
             state.payment_orders[order_id]["items"].append(json.loads(item))
         for customer, tracking, added_at in db.execute("SELECT * FROM tracking_numbers"):

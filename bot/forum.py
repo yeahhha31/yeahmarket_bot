@@ -8,6 +8,7 @@ from .persistence import next_order_number, save
 from .pricing import line_amounts, order_amounts
 from .state import BotState
 from .telegram_api import request, send_message
+from .tracking import order_tracking_button
 
 
 def sync_topic_title(state: BotState, chat_id: int) -> None:
@@ -95,7 +96,10 @@ def submit_order(state: BotState, chat_id: int, items: list[dict[str, str]]) -> 
     thread_id = get_or_create_topic(state, chat_id, items[0])
     sent = state.order_submission_messages.setdefault(chat_id, {})
     if 0 not in sent:
-        forum_text = send_message(settings.forum_chat_id, text, message_thread_id=thread_id)
+        forum_text = send_message(
+            settings.forum_chat_id, text, message_thread_id=thread_id,
+            reply_markup=order_tracking_button(order_id) if order_id else None,
+        )
         sent[0] = forum_text["message_id"]
     _link_message(state, sent[0], chat_id)
 

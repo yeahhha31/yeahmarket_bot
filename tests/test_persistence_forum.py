@@ -135,6 +135,24 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
 
+    def test_upgrade_v1_database_preserves_order_and_stores_tracking(self):
+        with closing(sqlite3.connect(persistence.database_path())) as db, db:
+            for statement in persistence.SCHEMA:
+                db.execute(statement)
+            db.execute("INSERT INTO customers VALUES (10, 101, 12, 'Topic', '{}', 0, '{}')")
+            db.execute("INSERT INTO orders VALUES ('existing', 10, 'paid', 123, '{}')")
+            db.execute("INSERT INTO metadata VALUES ('topic_counter', 12)")
+            db.execute("PRAGMA user_version = 1")
+        restored = BotState()
+        persistence.load(restored)
+        self.assertEqual(restored.payment_orders["existing"]["status"], "paid")
+        restored.payment_orders["existing"]["tracking_number"] = "001234"
+        persistence.save(restored)
+        with closing(sqlite3.connect(persistence.database_path())) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT tracking_number FROM orders").fetchone(), ("001234",))
+
+
 class ForumTests(unittest.TestCase):
     def test_client_label_prefers_escaped_username(self) -> None:
         state = BotState()

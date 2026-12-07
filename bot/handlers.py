@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Any
 
-from . import checkout
+from . import checkout, tracking
 from .config import log, settings
 from .constants import *
 from .forum import sync_topic_title, client_label, delete_forum_message_and_copy, relay_customer, relay_manager, submit_order, submit_photo_search, submit_question
@@ -405,7 +405,8 @@ def handle_update(update: dict[str, Any], state: BotState) -> None:
 
 def _handle_update(update: dict[str, Any], state: BotState) -> None:
     if callback := update.get("callback_query"):
-        checkout.handle_payment_callback(callback, state)
+        if not tracking.handle_callback(callback, state):
+            checkout.handle_payment_callback(callback, state)
         return
     message = update.get("message")
     if not message or not message.get("chat"): return
@@ -421,7 +422,7 @@ def _handle_update(update: dict[str, Any], state: BotState) -> None:
                 log.exception("Could not delete synchronized message")
             return
         if customer is not None and not sender.get("is_bot"):
-            if checkout.manager_payment_command(message, customer, state):
+            if tracking.handle_reply(message, customer, state) or checkout.manager_payment_command(message, customer, state):
                 return
             relay_manager(message, customer, state)
         return
